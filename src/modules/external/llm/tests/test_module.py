@@ -1613,12 +1613,17 @@ public = "93.184.216.34"
 
 
 class Page:
-    def __init__(self, status: int = 200, text: str = ""):
-        self.status_code, self.text = status, text
+    def __init__(self, status: int = 200, payload=None):
+        self.status_code, self.payload = status, payload
 
     def raise_for_status(self):
         if self.status_code >= 400:
             raise requests.HTTPError(str(self.status_code))
+
+    def json(self):
+        if self.payload is None:
+            raise requests.JSONDecodeError("Expecting value", "", 0)
+        return self.payload
 
 
 class Got:
@@ -1642,8 +1647,7 @@ class Web:
     def __init__(self):
         self.hosts: dict[str, list[str]] = {}
         self.pages: dict[str, Got] = {}
-        self.found = Page(text=results_page(("https://example.com/news?id=1", "Example news", "Fresh news")))
-        self.bing = Page(text="<html><body></body></html>")
+        self.answers: list = [Page(payload=engine(("https://example.com/news?id=1", "Example news", "Fresh news")))]
         self.searches: list[dict] = []
         self.opened: list[str] = []
         self.sessions: list = []
@@ -1656,15 +1660,10 @@ class Web:
 
     def post(self, url, **options):
         self.searches.append({'url': url} | options)
-        if isinstance(self.found, Exception):
-            raise self.found
-        return self.found
-
-    def get(self, url, **options):
-        self.searches.append({'url': url} | options)
-        if isinstance(self.bing, Exception):
-            raise self.bing
-        return self.bing
+        answer = self.answers[min(len(self.searches), len(self.answers)) - 1]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
 
     def session(self):
         web = self
@@ -1682,24 +1681,14 @@ class Web:
             @staticmethod
             def get(url, **_options):
                 web.opened.append(url)
-                return web.pages[url]
+                return web.pages.get(url) or Got(status=404)
 
         return Session()
 
 
-def results_page(*found: tuple[str, str, str]) -> str:
-    return "<html><body>" + "".join(
-        '<div class="result"><h2 class="result__title"><a href="//duckduckgo.com/l/?uddg=' +
-        requests.utils.quote(url, safe="") + '&rut=x">' + title + '</a></h2><a class="result__snippet">' + snippet +
-        "</a></div>" for url, title, snippet in found) + "</body></html>"
-
-
-def bing_page(*found: tuple[str, str, str]) -> str:
-    return "<html><body><ol>" + "".join(
-        '<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&&p=1&u=a1' +
-        base64.urlsafe_b64encode(url.encode()).decode().rstrip("=") + '&ntb=1">' + title +
-        '</a></h2><div class="b_caption"><p>' + snippet + "</p></div></li>" for url, title, snippet in found) + \
-        '<li class="b_algo"><h2><a href="https://www.bing.com/aclick?ld=1">Ad</a></h2></li></ol></body></html>'
+def engine(*found: tuple[str, str, str]) -> dict:
+    return {'success': True, 'data': {'web': [{'url': url, 'title': title, 'description': snippet, 'position': number}
+                                              for number, (url, title, snippet) in enumerate(found, 1)]}}
 
 
 def article(text: str = "The main story. " * 20) -> bytes:
@@ -1711,11 +1700,9 @@ def article(text: str = "The main story. " * 20) -> bytes:
 @pytest.fixture
 def web(monkeypatch) -> Web:
     fake = Web()
-    monkeypatch.setattr(llm, "search_gap", 0)
     monkeypatch.setattr(llm.socket, "getaddrinfo", fake.resolve)
     monkeypatch.setattr("modules.external.llm.module.requests.Session", fake.session)
     monkeypatch.setattr("modules.external.llm.module.requests.post", fake.post)
-    monkeypatch.setattr("modules.external.llm.module.requests.get", fake.get)
     return fake
 
 
@@ -1734,77 +1721,93 @@ def test_only_public_addresses_count_as_public(address, is_open):
     assert llm.is_public(address) is is_open
 
 
-def test_the_search_results_are_read_from_the_page():
-    page = results_page(("https://example.com/a?b=1&c=2", "First  <b>one</b>", "Short   text"),
-                        ("https://second.org/", "Second", "")) + \
-        '<div class="result result--ad"><h2 class="result__title"><a href="https://ads.com/">Ad</a></h2></div>' \
-        '<div class="result"><h2 class="result__title"><a href="https://duckduckgo.com/y.js?ad=1">Ad</a></h2></div>'
-    assert llm.results_from(page, ".result:not(.result--ad)", ".result__title a", ".result__snippet") == [
-        {'title': "First one", 'url': "https://example.com/a?b=1&c=2", 'snippet': "Short text"},
-        {'title': "Second", 'url': "https://second.org/", 'snippet': ""}]
+def test_the_search_results_are_read_from_the_answer():
+    found = engine(("https://example.com/żółw?a=1", "First  one", "Short   text"), ("https://second.org/", "", ""),
+                   ("ftp://files.org/", "Files", ""), ("javascript:alert(1)", "Script", ""))
+    found['data']['web'] += [{'title': "No address"}, "not a result"]
+    assert llm.found_in(found) == [
+        {'title': "First one", 'url': "https://example.com/żółw?a=1", 'snippet': "Short text"},
+        {'title': "", 'url': "https://second.org/", 'snippet': ""}]
+
+
+@pytest.mark.parametrize("payload", [None, [], {}, {'data': None}, {'data': {'web': None}}, {'data': "x"}])
+def test_an_odd_answer_of_the_search_has_no_results(payload):
+    assert llm.found_in(payload) == []
 
 
 def test_a_search_keeps_the_best_five():
     sites = ["https://site" + str(number) + ".com/" for number in range(8)]
-    page = results_page(*[(site, "Site", "") for site in sites])
-    found = llm.results_from(page, ".result:not(.result--ad)", ".result__title a", ".result__snippet")
-    assert [one['url'] for one in found] == sites[:5]
+    assert [one['url'] for one in llm.found_in(engine(*[(site, "Site", "") for site in sites]))] == sites[:5]
 
 
-def test_a_search_goes_to_duckduckgo_in_the_language_of_the_user(chat, model, web):
+def test_a_search_goes_to_firecrawl_without_a_key(chat, model, web):
     said = used(chat, model, "what is new?", ("llm_search", {'query': " news "}))
-    assert web.searches[0]['url'] == "https://html.duckduckgo.com/html/"
-    assert web.searches[0]['data'] == {'q': "news", 'kl': "us-en", 'kp': "-1"}
-    assert web.searches[0]['headers']['Accept-Language'] == "en-US,en;q=0.9"
+    assert len(web.searches) == 1 and web.searches[0]['url'] == "https://api.firecrawl.dev/v2/search"
+    assert web.searches[0]['json'] == {'query': "news", 'limit': 5} and 'headers' not in web.searches[0]
     assert said == [{'status': "done", 'result': [{'title': "Example news", 'url': "https://example.com/news?id=1",
                                                    'snippet': "Fresh news"}]}]
+
+
+def test_a_search_looks_in_the_country_of_the_language(chat, model, web):
+    chat.storage.settings.set_language(1, "pl")
+    used(chat, model, "co nowego?", ("llm_search", {'query': "wiadomości"}))
+    assert web.searches[0]['json'] == {'query': "wiadomości", 'limit': 5, 'location': "Poland"}
+
+
+def test_the_first_results_bring_the_beginning_of_their_pages(chat, model, web):
+    web.answers = [Page(payload=engine(("https://a.com/", "A", "a"), ("https://b.com/", "B", "b"),
+                                       ("https://c.com/", "C", "c")))]
+    web.pages["https://a.com/"] = Got(article("Story " * 400))
+    web.pages["https://b.com/"] = Got(status=301, location="https://b.com/home")
+    web.pages["https://b.com/home"] = Got(b"Short page", kind="text/plain")
+    found = used(chat, model, "news?", ("llm_search", {'query': "news"}))[0]['result']
+    assert found[0]['text'].startswith("Headline\nStory Story") and found[0]['text'].endswith("…")
+    assert len(found[0]['text']) == llm.preview_size
+    assert found[1] == {'title': "B", 'url': "https://b.com/", 'snippet': "b", 'text': "Short page"}
+    assert 'text' not in found[2] and "https://c.com/" not in web.opened
+    assert "https://b.com/home" in llm.json.loads(chat.storage.module_state.get(1, "llm", "seen"))
+
+
+def test_a_page_that_cannot_be_read_leaves_its_result_as_it_is(chat, model, web):
+    web.hosts['example.com'] = ["10.0.0.1"]
+    found = used(chat, model, "news?", ("llm_search", {'query': "news"}))[0]
+    assert found == {'status': "done", 'result': [{'title': "Example news", 'url': "https://example.com/news?id=1",
+                                                   'snippet': "Fresh news"}]}
+
+
+@pytest.mark.parametrize("status", [401, 402, 429])
+def test_the_key_searches_when_firecrawl_refuses_without_it(chat, model, web, monkeypatch, status):
+    configure(chat, monkeypatch, {'firecrawl_key': "not-a-real-key"}, llm_url="http://model.local/v1",
+              llm_model="small")
+    web.answers = [Page(status), Page(payload=engine(("https://example.com/k", "With the key", "")))]
+    said = used(chat, model, "news?", ("llm_search", {'query': "news"}))
+    assert 'headers' not in web.searches[0]
+    assert web.searches[1]['headers'] == {'Authorization': "Bearer not-a-real-key"}
+    assert said[0]['result'][0]['title'] == "With the key"
+
+
+@pytest.mark.parametrize("given, problem", [
+    ([Page(429)], "The search engine is not taking questions right now - try later"),
+    ([Page(402)], "The search engine is not taking questions right now - try later"),
+    ([Page(payload=engine())], "The search found nothing"),
+    ([Page(payload={'success': False, 'error': "x"})], "The search found nothing"),
+    ([Page(500)], "The page or the search engine did not answer"),
+    ([Page(200)], "The page or the search engine did not answer"),
+    ([requests.ConnectionError("down")], "The page or the search engine did not answer"),
+    ([requests.Timeout("slow")], "The page or the search engine did not answer")])
+def test_a_search_that_gives_nothing_is_refused(chat, model, web, given, problem):
+    web.answers = given
+    assert used(chat, model, "news?", ("llm_search", {'query': "news"})) == [{'status': "refused",
+                                                                              'problem': problem}]
     assert len(web.searches) == 1
 
 
-def test_bing_results_are_read_from_the_page():
-    page = bing_page(("https://example.com/żółw?a=1", "First  one", "Short   text"), ("https://second.org/", "Two", ""))
-    assert llm.results_from(page, "li.b_algo", "h2 a", "p") == [
-        {'title': "First one", 'url': "https://example.com/żółw?a=1", 'snippet': "Short text"},
-        {'title': "Two", 'url': "https://second.org/", 'snippet': ""}]
-
-
-def test_only_the_real_hosts_of_the_engines_are_unwrapped_and_skipped():
-    hidden = base64.urlsafe_b64encode(b"https://example.com/").decode().rstrip("=")
-    lookalikes = ["https://evilbing.com/ck/a?u=a1" + hidden, "https://x.com:1@bing.com.evil.org/?u=a1" + hidden,
-                  "https://notduckduckgo.com/l/?uddg=https%3A%2F%2Fa.com"]
-    assert [llm.unwrapped(link) for link in lookalikes] == lookalikes
-    assert llm.unwrapped("https://www.bing.com/ck/a?u=a1" + hidden) == "https://example.com/"
-    page = bing_page(("https://notbing.com/", "Real", ""), ("https://www.bing.com/maps", "Maps", ""))
-    assert [found['url'] for found in llm.results_from(page, "li.b_algo", "h2 a", "p")] == ["https://notbing.com/"]
-
-
-def test_bing_searches_when_duckduckgo_refuses(chat, model, web):
-    web.found = Page(202)
-    web.bing = Page(text=bing_page(("https://example.com/b", "From Bing", "Found")))
+def test_the_key_that_is_refused_too_ends_the_search(chat, model, web, monkeypatch):
+    configure(chat, monkeypatch, {'firecrawl_key': "not-a-real-key"}, llm_url="http://model.local/v1",
+              llm_model="small")
+    web.answers = [Page(429), Page(401)]
     said = used(chat, model, "news?", ("llm_search", {'query': "news"}))
-    assert [one['url'] for one in web.searches] == ["https://html.duckduckgo.com/html/", "https://www.bing.com/search"]
-    assert web.searches[1]['params'] == {'q': "news", 'setlang': "en", 'cc': "us"}
-    assert said[0]['result'] == [{'title': "From Bing", 'url': "https://example.com/b", 'snippet': "Found"}]
-
-
-def test_bing_searches_when_duckduckgo_finds_nothing(chat, model, web):
-    web.found = Page(200, "<html><body>No results.</body></html>")
-    web.bing = Page(text=bing_page(("https://example.com/b", "From Bing", "")))
-    assert used(chat, model, "news?", ("llm_search", {'query': "news"}))[0]['status'] == "done"
-
-
-@pytest.mark.parametrize("found, bing, problem", [
-    (Page(202), Page(429), "The search engine is not taking questions right now - try later"),
-    (Page(200, "<html>anomaly detected</html>"), Page(403),
-     "The search engine is not taking questions right now - try later"),
-    (Page(403), Page(200, "<html></html>"), "The search found nothing"),
-    (Page(200, "<html><body>No results.</body></html>"), Page(200, "<html></html>"), "The search found nothing"),
-    (Page(500), Page(500), "The page or the search engine did not answer"),
-    (requests.ConnectionError("down"), requests.Timeout("slow"), "The page or the search engine did not answer")])
-def test_a_search_that_gives_nothing_is_refused(chat, model, web, found, bing, problem):
-    web.found, web.bing = found, bing
-    assert used(chat, model, "news?", ("llm_search", {'query': "news"})) == [{'status': "refused",
-                                                                              'problem': problem}]
+    assert said[0]['problem'] == "The search engine is not taking questions right now - try later"
 
 
 def test_a_page_from_the_search_results_is_read(chat, model, web):

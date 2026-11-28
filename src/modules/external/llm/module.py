@@ -10,8 +10,10 @@ import threading
 import time
 import uuid
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
-from urllib.parse import SplitResult, parse_qs, urljoin, urlsplit, urlunsplit
+from functools import partial
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import requests
 from bs4 import BeautifulSoup
@@ -19,7 +21,7 @@ from bs4 import BeautifulSoup
 from core.api import Action, Button, Ctx, Html, JobCtx, Module, Outcome, View, bold, escape, italic, labelled, plain
 
 module = Module(name="llm", place=20, is_guarded=True, is_assistant=True,
-                config_keys=["llm_url", "llm_model", "llm_prompt"], tokens=["llm_key"],
+                config_keys=["llm_url", "llm_model", "llm_prompt"], tokens=["llm_key", "firecrawl_key"],
                 icons={'name': "🤖", 'title': "🤖", 'new': "🆕", 'continue': "▶️", 'settings_button': "⚙️",
                        'thinking_mode': "💭", 'thinking_on': "💭", 'thinking_off': "⚡", 'waiting': "🔍",
                        'writing': "✍️", 'thinking': "💭", 'reasoning': "💭", 'history': "📜", 'resume': "▶️",
@@ -67,12 +69,12 @@ tool_rounds = 6
 kept_size = 2000
 seen_key = "seen"
 seen_size = 50
-duckduckgo_url = "https://html.duckduckgo.com/html/"
-bing_url = "https://www.bing.com/search"
-regions = {'pl': ("pl-pl", "pl-PL", "pl-PL,pl;q=0.9,en;q=0.8")}
-default_region = ("us-en", "en-US", "en-US,en;q=0.9")
+search_url = "https://api.firecrawl.dev/v2/search"
+regions = {'pl': ("Poland", "pl-PL,pl;q=0.9,en;q=0.8")}
+default_region = ("", "en-US,en;q=0.9")
 search_results = 5
-search_gap = 1.0
+previewed = 2
+preview_size = 1500
 snippet_size = 300
 web_timeouts = (5, 15)
 web_deadline = 25
@@ -121,8 +123,6 @@ answering_lock = threading.Lock()
 albums: dict[str, list[dict]] = {}
 albums_lock = threading.Lock()
 settling_lock = threading.Lock()
-searched = [0.0]
-search_lock = threading.Lock()
 
 
 def table(ctx: Ctx | JobCtx) -> str:
@@ -536,7 +536,7 @@ def body_of(response: requests.Response) -> bytes:
 
 
 def downloaded(ctx: Ctx, url: str) -> tuple[str, str, bytes]:
-    headers = browser | {'Accept-Language': regions.get(ctx.user.language, default_region)[2]}
+    headers = browser | {'Accept-Language': regions.get(ctx.user.language, default_region)[1]}
     with requests.Session() as session:
         session.trust_env = False
         for _ in range(web_redirects + 1):
@@ -576,83 +576,50 @@ def page_text(data: bytes, kind: str) -> tuple[str, str]:
     return title, tidy(root.get_text())
 
 
-def is_on(parts: SplitResult, *domains: str) -> bool:
-    host = parts.hostname or ""
-    return any(host == domain or host.endswith("." + domain) for domain in domains)
-
-
-def unwrapped(link: str) -> str:
-    parts = urlsplit(link)
-    query = parse_qs(parts.query)
-    if is_on(parts, "duckduckgo.com") and query.get('uddg'):
-        return query['uddg'][0]
-    coded = (query.get('u') or [""])[0][2:]
-    if is_on(parts, "bing.com") and coded:
-        try:
-            return base64.urlsafe_b64decode(coded + "=" * (-len(coded) % 4)).decode()
-        except (ValueError, UnicodeDecodeError):
-            return link
-    return link
-
-
-def results_from(page: str, items: str, title: str, snippet: str) -> list[dict]:
+def found_in(payload) -> list[dict]:
+    data = payload.get('data') if isinstance(payload, dict) else None
+    listed = data.get('web') if isinstance(data, dict) else data
     results = []
-    for item in BeautifulSoup(page, "html.parser").select(items):
-        link, text = item.select_one(title), item.select_one(snippet)
-        if link is None:
+    for item in listed if isinstance(listed, list) else []:
+        url = str(item.get('url') or "") if isinstance(item, dict) else ""
+        if urlsplit(url).scheme not in ("http", "https"):
             continue
-        url = unwrapped(str(link.get('href') or ""))
-        parts = urlsplit(url)
-        if parts.scheme not in ("http", "https") or is_on(parts, "duckduckgo.com", "bing.com"):
-            continue
-        results.append({'title': " ".join(link.get_text().split()), 'url': url,
-                        'snippet': shortened(text.get_text() if text else "", snippet_size)})
+        results.append({'title': " ".join(str(item.get('title') or "").split()), 'url': url,
+                        'snippet': shortened(str(item.get('description') or ""), snippet_size)})
         if len(results) == search_results:
             break
     return results
 
 
-def waited() -> None:
-    with search_lock:
-        pause = searched[0] + search_gap - time.monotonic()
-        if pause > 0:
-            time.sleep(pause)
-        searched[0] = time.monotonic()
-
-
-def duckduckgo(query: str, region: tuple[str, str, str]) -> list[dict]:
-    waited()
-    got = requests.post(duckduckgo_url, data={'q': query, 'kl': region[0], 'kp': "-1"},
-                        headers=browser | {'Accept-Language': region[2]}, timeout=web_timeouts)
-    if got.status_code in (202, 403, 429):
-        raise Blocked("blocked")
-    got.raise_for_status()
-    results = results_from(got.text, ".result:not(.result--ad)", ".result__title a", ".result__snippet")
-    if not results and "anomaly" in got.text:
-        raise Blocked("blocked")
-    return results
-
-
-def bing(query: str, region: tuple[str, str, str]) -> list[dict]:
-    market = region[1].lower()
-    got = requests.get(bing_url, params={'q': query, 'setlang': market[:2], 'cc': market[3:]},
-                       headers=browser | {'Accept-Language': region[2]},
-                       cookies={'_EDGE_CD': "m=" + market + "&u=" + market,
-                                '_EDGE_S': "mkt=" + market + "&ui=" + market}, timeout=web_timeouts)
-    if got.status_code in (403, 429):
-        raise Blocked("blocked")
-    got.raise_for_status()
-    return results_from(got.text, "li.b_algo", "h2 a", "p")
-
-
 def searched_for(ctx: Ctx, query: str) -> list[dict]:
-    region = regions.get(ctx.user.language, default_region)
+    place = regions.get(ctx.user.language, default_region)[0]
+    body = {'query': query, 'limit': search_results} | ({'location': place} if place else {})
+    got = requests.post(search_url, json=body, timeout=web_timeouts)
+    if got.status_code in (401, 402, 429) and ctx.has_token("firecrawl_key"):
+        ctx.log("Firecrawl searches with the key - " + str(got.status_code))
+        got = requests.post(search_url, json=body, headers={'Authorization': "Bearer " + ctx.token("firecrawl_key")},
+                            timeout=web_timeouts)
+    if got.status_code in (401, 402, 429):
+        raise Blocked("blocked")
+    got.raise_for_status()
+    return found_in(got.json())
+
+
+def preview(ctx: Ctx, result: dict) -> tuple[dict, str]:
     try:
-        found = duckduckgo(query, region)
-    except (Blocked, requests.RequestException) as error:
-        ctx.log("DuckDuckGo did not search - " + (error.key if isinstance(error, Blocked) else type(error).__name__))
-        found = []
-    return found or bing(query, region)
+        address, kind, data = downloaded(ctx, result['url'])
+    except (Blocked, requests.RequestException):
+        return result, ""
+    text = page_text(data, kind)[1]
+    if len(text) > preview_size:
+        text = text[:preview_size - 1].rstrip() + "…"
+    return (result | {'text': text} if text else result), address
+
+
+def previews(ctx: Ctx, results: list[dict]) -> tuple[list[dict], list[str]]:
+    with ThreadPoolExecutor(previewed) as pool:
+        read = list(pool.map(partial(preview, ctx), results[:previewed]))
+    return [result for result, _ in read] + results[previewed:], [address for _, address in read if address]
 
 
 def refused(ctx: Ctx, error: Exception) -> Outcome:
@@ -674,7 +641,8 @@ def act_search(ctx: Ctx, query: str) -> Outcome:
         return refused(ctx, error)
     if not results:
         return Outcome.refused(ctx.t("web.nothing"))
-    remember_seen(ctx, [result['url'] for result in results])
+    results, addresses = previews(ctx, results)
+    remember_seen(ctx, [result['url'] for result in results] + addresses)
     return Outcome.done(results)
 
 
