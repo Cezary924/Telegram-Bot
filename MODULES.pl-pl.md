@@ -471,6 +471,22 @@ escapują to, co owijają; ```escape``` służy do reszty, którą moduł skleja
 znacznikiem i nigdy nie jest escapowany drugi raz. Przyciski i menu komend Telegrama przyjmują czysty tekst - rdzeń sam
 zdejmuje z nich znaczniki.
 
+## 🌐 Sieć
+
+Adres, który pochodzi od człowieka, ze strony albo od modelu językowego, może prowadzić do sieci lokalnej. Takie
+zapytania idą przez ```core.web```, czyli małe proxy wewnątrz Bota. Sprawdza ono, dokąd adres prowadzi, odmawia
+wszystkim niepublicznym i łączy się dokładnie z tym, który sprawdziło, także po przekierowaniu:
+
+```python
+from core.web import Blocked, check_address, proxies, proxy_address
+
+check_address(url)  # rzuca Blocked z kluczem "address", "private" albo "unreachable"
+session.proxies = proxies()  # dla requests
+options['proxy'] = proxy_address()  # dla wszystkiego innego, co przyjmuje adres proxy
+```
+
+> Adresy wpisane w kodzie albo w ```config.yaml``` tego nie potrzebują.
+
 ## 📈 Wykresy
 
 ```core.chart``` rysuje wykresy w jednym stylu. ```canvas(tytuł, jednostka, grid=)``` daje gotowe płótno, a
@@ -553,7 +569,7 @@ youtube: false
 - każdy tekst to jedna goła linijka, bez cudzysłowów, łamania linii, tagów i Markdownu,
 - nazwy callbacków zostawiają miejsce na argumenty w ramach limitu 64 bajtów Telegrama,
 - ```schema.sql``` tworzy wyłącznie obiekty z prefiksem modułu,
-- moduł zewnętrzny importuje z rdzenia tylko ```core.api```, ```core.chart``` i ```core.testing```, a z innych modułów
-  tylko te wypisane w ```requires``` albo ```uses```,
+- moduł zewnętrzny importuje z rdzenia tylko ```core.api```, ```core.chart```, ```core.web``` i ```core.testing```, a z innych
+  modułów tylko te wypisane w ```requires``` albo ```uses```,
 - każdy pakiet, który moduł importuje poza katalogiem ```tests```, jest wypisany w jego ```requirements.txt```,
 - moduł ma katalog ```tests```.

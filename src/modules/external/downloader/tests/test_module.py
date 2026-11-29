@@ -1,12 +1,15 @@
 import json
 import os
+import socket
 
 import pytest
 from yt_dlp import YoutubeDL
 from yt_dlp.networking import Request
+from yt_dlp.utils import DownloadError
 
 from core.api import Role
 from core.testing import make_callback, make_message, printed
+from core.web import proxy_address
 from modules.external.downloader import module as downloader
 
 link1 = "https://example.com/watch?v=1"
@@ -169,12 +172,12 @@ def options(tmp_path, kind: str = "video") -> dict:
 
 def test_ffmpeg_brings_the_merging_format(monkeypatch, tmp_path):
     monkeypatch.setattr(downloader, "has_ffmpeg", lambda: True)
-    assert options(tmp_path)['format'] == "bv*+ba/b"
+    assert options(tmp_path)['format'] == "bv*[url^=http]+ba[url^=http]/b[url^=http]"
 
 
 def test_without_ffmpeg_only_a_single_file_is_asked_for(monkeypatch, tmp_path):
     monkeypatch.setattr(downloader, "has_ffmpeg", lambda: False)
-    assert options(tmp_path)['format'] == "b[ext=mp4]/b"
+    assert options(tmp_path)['format'] == "b[url^=http][ext=mp4]/b[url^=http]"
 
 
 def test_the_limit_reaches_yt_dlp(tmp_path):
@@ -293,7 +296,7 @@ def test_an_unknown_format_is_refused(app, bot):
 
 def test_sound_is_asked_for_as_mp3(tmp_path):
     asked = options(tmp_path, "audio")
-    assert asked['format'] == "bestaudio/best"
+    assert asked['format'] == "bestaudio[url^=http]/best[url^=http]"
     assert asked['postprocessors'][0]['preferredcodec'] == "mp3"
     assert 'merge_output_format' not in asked
 
@@ -624,3 +627,16 @@ def test_a_post_of_pictures_only_is_sent_without_asking(app, bot, monkeypatch):
     ([("a", "photo"), ("b", "photo"), ("c", "video")], "2 photos, a video")])
 def test_the_log_counts_what_was_sent(pieces: list[tuple[str, str]], expected: str):
     assert downloader.summary(pieces) == expected
+
+
+def test_everything_is_asked_for_through_the_proxy_of_the_bot(tmp_path):
+    assert downloader.build_options(str(tmp_path), 1)['proxy'] == proxy_address()
+
+
+def test_a_local_address_is_never_reached(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as camera:
+        camera.settimeout(0.2)
+        with pytest.raises(DownloadError, match="403"):
+            downloader.download("http://127.0.0.1:" + str(camera.getsockname()[1]) + "/clip.mp4", str(tmp_path), 1000)
+        with pytest.raises(TimeoutError):
+            camera.accept()

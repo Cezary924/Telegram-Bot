@@ -471,6 +471,22 @@ wrap too; ```escape``` is for the rest of what a module glues together by hand. 
 already and is never escaped twice. Buttons and the Telegram command menu take plain text, and the core strips the
 markup from them itself.
 
+## 🌐 Web
+
+An address that came from a person, a page or the language model may lead into the local network. Such requests go
+through ```core.web```, which runs a small proxy inside the Bot. It looks the address up, refuses every one that is not
+public and connects to exactly the one it checked, also after a redirect:
+
+```python
+from core.web import Blocked, check_address, proxies, proxy_address
+
+check_address(url)  # raises Blocked with the key "address", "private" or "unreachable"
+session.proxies = proxies()  # for requests
+options['proxy'] = proxy_address()  # for anything else that takes the address of a proxy
+```
+
+> Addresses written in the code or in ```config.yaml``` do not need it.
+
 ## 📈 Charts
 
 ```core.chart``` draws charts in one style. ```canvas(title, unit, grid=)``` gives a ready canvas, and
@@ -552,7 +568,7 @@ youtube: false
 - every text is one bare line, with no quotes, line breaks, tags or Markdown,
 - callback names leave room for arguments within Telegram's 64 byte limit,
 - ```schema.sql``` creates objects carrying the module prefix only,
-- an external module imports only ```core.api```, ```core.chart``` and ```core.testing``` from the core, and from other
-  modules only those listed in ```requires``` or ```uses```,
+- an external module imports only ```core.api```, ```core.chart```, ```core.web``` and ```core.testing``` from the core, and
+  from other modules only those listed in ```requires``` or ```uses```,
 - every package the module imports outside its ```tests``` is named in its own ```requirements.txt```,
 - the module has a ```tests``` directory.

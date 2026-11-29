@@ -12,6 +12,7 @@ import requests
 
 from core.api import Ctx, JobCtx, Module, Outcome, Role, User
 from core.testing import make_callback, make_message, not_none, printed
+from core.web import proxies
 from modules.external.llm import module as llm
 
 real_stream = llm.stream
@@ -1628,10 +1629,9 @@ class Page:
 
 class Got:
     def __init__(self, body: bytes = b"", kind: str = "text/html; charset=utf-8", status: int = 200,
-                 location: str = "", peer: str = public):
+                 location: str = ""):
         self.status_code, self.body, self.is_redirect = status, body, bool(location)
         self.headers = {'content-type': kind} | ({'location': location} if location else {})
-        self.raw = SimpleNamespace(connection=SimpleNamespace(sock=SimpleNamespace(getpeername=lambda: (peer, 443))))
 
     def __enter__(self):
         return self
@@ -1670,6 +1670,7 @@ class Web:
 
         class Session:
             trust_env = True
+            proxies: dict[str, str] = {}
 
             def __enter__(self):
                 web.sessions.append(self)
@@ -1700,7 +1701,7 @@ def article(text: str = "The main story. " * 20) -> bytes:
 @pytest.fixture
 def web(monkeypatch) -> Web:
     fake = Web()
-    monkeypatch.setattr(llm.socket, "getaddrinfo", fake.resolve)
+    monkeypatch.setattr("core.web.socket.getaddrinfo", fake.resolve)
     monkeypatch.setattr("modules.external.llm.module.requests.Session", fake.session)
     monkeypatch.setattr("modules.external.llm.module.requests.post", fake.post)
     return fake
@@ -1710,15 +1711,6 @@ def used(chat, model, text: str, *rounds: tuple[str, dict]) -> list[dict]:
     model.script = [calls(one) for one in rounds] + [[("answer", "Done")]]
     say(chat, text)
     return [results(model, number)[-1] for number in range(1, len(rounds) + 1)]
-
-
-@pytest.mark.parametrize("address, is_open", [
-    ("127.0.0.1", False), ("10.1.2.3", False), ("172.16.0.1", False), ("192.168.0.2", False),
-    ("169.254.169.254", False), ("100.64.0.1", False), ("0.0.0.0", False), ("224.0.0.1", False), ("::1", False),
-    ("fe80::1%en0", False), ("fd00::1", False), ("::ffff:127.0.0.1", False), ("::ffff:192.168.0.2", False),
-    ("not an address", False), ("", False), (public, True), ("2606:4700::1111", True)])
-def test_only_public_addresses_count_as_public(address, is_open):
-    assert llm.is_public(address) is is_open
 
 
 def test_the_search_results_are_read_from_the_answer():
@@ -1862,10 +1854,10 @@ def test_a_redirect_to_another_public_page_is_followed(chat, model, web):
     assert "https://example.com/b" in llm.json.loads(chat.storage.module_state.get(1, "llm", "seen"))
 
 
-def test_a_connection_that_lands_in_the_local_network_is_dropped(chat, model, web):
-    web.pages["https://example.com/a"] = Got(b"router admin", peer="192.168.0.1")
-    said = used(chat, model, "read https://example.com/a", ("llm_fetch", {'url': "https://example.com/a"}))
-    assert said[0]['problem'] == "This address leads to a local network, which is never opened"
+def test_pages_are_read_through_the_gate(chat, model, web):
+    web.pages["https://example.com/a"] = Got(b"a page", kind="text/plain")
+    used(chat, model, "read https://example.com/a", ("llm_fetch", {'url': "https://example.com/a"}))
+    assert [session.proxies for session in web.sessions] == [proxies()]
 
 
 @pytest.mark.parametrize("page, problem", [
@@ -1883,15 +1875,6 @@ def test_a_page_that_does_not_answer_is_refused(chat, model, web):
     web.hosts['gone.example'] = []
     said = used(chat, model, "read https://gone.example/", ("llm_fetch", {'url': "https://gone.example/"}))
     assert said[0]['problem'] == "The page or the search engine did not answer"
-
-
-# noinspection HttpUrlsUsage
-@pytest.mark.parametrize("url", ["ftp://example.com/file", "https://user:secret@example.com/", "https:///nothing",
-                                 "http://example.com:99999/"])
-def test_only_plain_web_addresses_are_opened(url):
-    with pytest.raises(llm.Blocked) as caught:
-        llm.checked(url)
-    assert caught.value.key == "address"
 
 
 def test_a_long_page_comes_in_parts(chat, model, web):

@@ -13,7 +13,7 @@ from core.i18n import default_language, load_locale_file, supported_languages
 from core.loader import discover, external_package, internal_package, locales_name, manifest_name, schema_name
 from core.module import Module
 
-allowed_core_imports = {"core.api", "core.chart", "core.testing"}
+allowed_core_imports = {"core.api", "core.chart", "core.testing", "core.web"}
 core_packages = {"core.chart": "matplotlib"}
 tests_name = "tests"
 requirements_name = "requirements.txt"
