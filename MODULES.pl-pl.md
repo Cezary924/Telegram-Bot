@@ -327,7 +327,8 @@ message_id = ctx.reply_live(tekst)  # wiadomość, którą moduł może potem pr
 ctx.edit(message_id, tekst)  # przepisuje ją, False gdy Telegram odmówi
 ctx.remove(message_id)  # usuwa ją, False gdy Telegram odmówi
 ctx.remove_buttons(message_id)  # zabiera jej przyciski, a tekst zostawia, False gdy Telegram odmówi
-ctx.log("Reminder set")  # "Reminder set: First (1)."
+ctx.log("Reminder set")  # "Reminder set: user 1."
+ctx.error("It failed", str(error))  # to samo ze szczegółem, adresy w nim skrócone do hosta
 ctx.retry(problem)  # ten sam ekran jeszcze raz
 ctx.close_screen()  # zamyka ekran, na którym użytkownik kliknął, kończąc przepływ
 ctx.send_file(path, "video")  # audio, document, photo, video albo voice
@@ -339,10 +340,14 @@ with ctx.workspace() as path:  # katalog tymczasowy, kasowany także po błędzi
     ...
 ```
 
+> Log mówi, co się stało, a nigdy, co ktoś napisał: żadnych treści, imion ani wartości. Pliki starsze niż 30 dni są
+> kasowane, a usunięcie danych użytkownika usuwa też wpisy o nim.
+
 Moduły wewnętrzne dostają więcej:
 
 ```python
 ctx.users, ctx.settings, ctx.registry, ctx.config  # repozytoria rdzenia i konfiguracja
+ctx.forget(user_id)  # usuwa użytkownika razem z wpisami o nim w logu, ban zostaje
 ctx.access, ctx.can_use("reminder")  # kto może korzystać z którego modułu
 ctx.version  # wersja Bota, odczytana z gita przy starcie
 ctx.languages  # wszystkie języki Bota, jako pary (kod, etykieta)

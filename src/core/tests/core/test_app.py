@@ -18,6 +18,7 @@ from core.tests.conftest import fixtures_dir, fixtures_package
 def app(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "config_dir", str(tmp_path))
     monkeypatch.setattr(paths, "db_dir", str(tmp_path / "db"))
+    monkeypatch.setattr(paths, "log_dir", str(tmp_path / "log"))
     monkeypatch.setattr(paths, "internal_modules_dir", os.path.join(fixtures_dir, "internal"))
     monkeypatch.setattr(paths, "external_modules_dir", os.path.join(fixtures_dir, "external"))
     monkeypatch.setattr(loader, "internal_package", fixtures_package + ".internal")

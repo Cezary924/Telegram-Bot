@@ -196,6 +196,16 @@ def test_deleting_a_user_asks_first(boss, bot):
     assert "has been deleted" in bot.last.text
 
 
+def test_deleting_a_user_cleans_the_log(boss, bot, tmp_path, monkeypatch):
+    monkeypatch.setattr(admin.paths, "log_dir", str(tmp_path))
+    written = tmp_path / "log_2026-01-01.log"
+    written.write_text(" 2026-01-01 10:00:00 \n Message (text): user 2. \n", encoding='utf8')
+    add_people(boss, 1)
+    open_menu(boss)
+    press(boss, "admin:wipe_confirmed:2")
+    assert written.read_text(encoding='utf8') == ""
+
+
 def test_statistics_count_everyone(boss, bot):
     add_people(boss, 3)
     add_people(boss, 0)
@@ -263,12 +273,13 @@ def test_the_bot_screen_shows_the_version(boss, bot):
 
 def test_the_log_screen_reads_the_newest_file(boss, bot, tmp_path, monkeypatch):
     monkeypatch.setattr(admin.paths, "log_dir", str(tmp_path))
-    (tmp_path / "log_2026-01-01.log").write_text("older\n", encoding='utf8')
-    (tmp_path / "log_2026-01-02.log").write_text("line one\nline two\n", encoding='utf8')
+    (tmp_path / "log_2026-01-01.log").write_text("".join(str(one) + "\n" for one in range(100)), encoding='utf8')
+    (tmp_path / "log_2026-01-02.log").write_text("<a href='x'>one</a>\n<oops> & two\n", encoding='utf8')
     open_menu(boss)
     press(boss, "admin:bot")
     press(boss, "admin:log")
-    assert bot.last.text.endswith("```\nline one\nline two\n```")
+    assert "<pre>72\n73\n" in bot.last.text
+    assert bot.last.text.endswith("99\n&lt;a href='x'&gt;one&lt;/a&gt;\n&lt;oops&gt; &amp; two</pre>")
 
 
 def test_the_log_screen_survives_an_empty_directory(boss, bot, tmp_path, monkeypatch):

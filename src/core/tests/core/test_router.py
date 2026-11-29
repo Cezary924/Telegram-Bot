@@ -419,7 +419,7 @@ def test_a_normal_handler_runs_on_the_calling_thread(router, bot, settled):
 def test_a_failing_handler_does_not_kill_the_bot(router, bot, services, settled, capsys):
     router.handle_message(make_message("/boom"))
     assert bot.last.text == core_text(services, "error")
-    assert "Handler failed in 'module1' - RuntimeError." in printed(capsys)
+    assert "Handler failed in 'module1' - RuntimeError: user 1." in printed(capsys)
     router.handle_message(make_message("/command1"))
     assert bot.last.text == "text1"
 
@@ -509,7 +509,7 @@ def test_a_failing_matcher_is_skipped(router, bot, services, settled, capsys):
         0, type(services.registry.get("module1").matchers[0])(
             explode, broken_matcher, Role.GUEST, 99, 0, False))
     router.handle_message(make_message("value1"))
-    assert "Matcher failed in 'module1' - RuntimeError." in printed(capsys)
+    assert "Matcher failed in 'module1' - RuntimeError: user 1." in printed(capsys)
     assert bot.last.text == core_text(services, "unknown_message")
     services.registry.get("module1").matchers.pop(0)
 
@@ -845,3 +845,22 @@ def test_closing_a_button_that_is_no_longer_the_screen_is_refused(router, servic
     router.handle_message(make_message("/menu"))
     router.handle_callback(make_callback("core:close", message_id=999))
     assert bot.last.text == core_text(services, "not_working_buttons")
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("my secret diary", "text"), ("/command1 my secret", "/command1"), ("/my_secret", "unknown command"),
+    ("/", "unknown command")])
+def test_the_log_never_carries_what_was_written(router, settled, capsys, text, kind):
+    router.handle_message(make_message(text))
+    out = printed(capsys)
+    assert "Message (" + kind + "): user 1." in out
+    assert "secret" not in out and "First" not in out
+
+
+@pytest.mark.parametrize("data, button", [
+    ("module1:action1:80kg", "module1:action1"), ("core:close", "core:close"), ("module1:80kg", "unknown"),
+    ("80kg", "unknown")])
+def test_the_log_names_the_button_without_its_arguments(router, settled, capsys, data, button):
+    router.handle_callback(make_callback(data))
+    out = printed(capsys)
+    assert "Callback (" + button + "): user 1." in out and "80kg" not in out

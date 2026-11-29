@@ -10,7 +10,7 @@ import requests
 import telebot
 from telebot.apihelper import ApiException, ApiTelegramException
 
-from core import form as forms, paths
+from core import form as forms, log as logs, paths
 from core.config import Config
 from core.db.access import Access
 from core.db.module_db import ModuleDatabase
@@ -46,7 +46,7 @@ class User:
 
     @property
     def label(self) -> str:
-        return self.first_name + " (" + str(self.id) + ")"
+        return "user " + str(self.id)
 
 
 def user_from_row(row: sqlite3.Row, language: str) -> User:
@@ -285,7 +285,7 @@ class Ctx:
             if self._services.is_strict:
                 raise
             print_error("Asking '" + name + "' for '" + what + "' failed in '" + self.module.name + "' - "
-                        + type(error).__name__ + ".", str(error))
+                        + type(error).__name__ + ": " + self.user.label + ".", str(error))
             return None
 
     @property
@@ -388,11 +388,11 @@ class Ctx:
         self.nav.clear()
         forms.forget(self._services.storage, self.user.id)
 
-    def log(self, info: str, message_text: str = "") -> None:
-        print_log(info + ": " + self.user.label + ".", message_text)
+    def log(self, info: str) -> None:
+        print_log(info + ": " + self.user.label + ".")
 
-    def error(self, info: str, message_text: str = "") -> None:
-        print_error(info + " in '" + self.module.name + "'.", message_text)
+    def error(self, info: str, detail: str = "") -> None:
+        print_error(info + " in '" + self.module.name + "': " + self.user.label + ".", detail)
 
     @contextmanager
     def workspace(self):
@@ -430,8 +430,8 @@ class JobCtx:
     def log(self, info: str) -> None:
         print_log(info + " in '" + self.module.name + "'.")
 
-    def error(self, info: str, message_text: str = "") -> None:
-        print_error(info + " in '" + self.module.name + "'.", message_text)
+    def error(self, info: str, detail: str = "") -> None:
+        print_error(info + " in '" + self.module.name + "'.", detail)
 
 
 class AdvancedCtx(Ctx):
@@ -480,6 +480,11 @@ class AdvancedCtx(Ctx):
 
     def text_for(self, user_id: int, key: str, /, **values) -> Html:
         return self._services.catalog.text(self.module.name, key, self.language_of(user_id), **values)
+
+    def forget(self, user_id: int) -> None:
+        self._services.storage.users.delete(user_id)
+        logs.forget(user_id)
+        print_log("The data of a user has been deleted.")
 
     def notify(self, user_id: int, view) -> bool:
         return send_to(self._services, self.module.name, user_id, view, source=self.module.name)

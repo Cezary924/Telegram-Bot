@@ -49,7 +49,7 @@ class Router:
             return
         self._services.storage.users.set_role(from_user.id, Role.ADMIN)
         self._has_admin = True
-        print_log("@" + wanted + " (" + str(from_user.id) + ") is now the first Admin.")
+        print_log("The first Admin is now user " + str(from_user.id) + ".")
 
     def load_user(self, from_user: telebot.types.User) -> User:
         users = self._services.storage.users
@@ -162,7 +162,7 @@ class Router:
             result = handler(ctx)
             self.present(ctx.user, module.name, result, is_typed)
         except Exception as error:
-            print_error("Handler failed in '" + module.name + "' - " + type(error).__name__ + ".",
+            print_error("Handler failed in '" + module.name + "' - " + type(error).__name__ + ": " + user.label + ".",
                         str(error))
             self.send_core(user, "error")
 
@@ -179,7 +179,7 @@ class Router:
         user = self.load_user(message.from_user)
         text = message.text or message.caption or ""
         is_text = message.content_type == "text"
-        print_log("Message: " + user.label + ".", text if is_text else "[" + message.content_type + "] " + text)
+        print_log("Message (" + self.kind_of(message.content_type, text) + "): " + user.label + ".")
         if not self.gate(user):
             return
         if is_text and text.startswith("/"):
@@ -191,9 +191,26 @@ class Router:
             return
         self.send_core(user, "unknown_message")
 
+    @staticmethod
+    def command_name(text: str) -> str:
+        return text[1:].split()[0].split("@")[0].lower() if text[1:].strip() else ""
+
+    def kind_of(self, content_type: str, text: str) -> str:
+        if content_type != "text" or not text.startswith("/"):
+            return content_type
+        name = self.command_name(text)
+        return "/" + name if self._services.registry.command(name) is not None else "unknown command"
+
+    def button_of(self, data: str) -> str:
+        try:
+            module_name, action, _ = callbacks.parse(data)
+        except ValueError:
+            return "unknown"
+        is_known = module_name == core_namespace or self._services.registry.callback(module_name, action) is not None
+        return module_name + callbacks.separator + action if is_known else "unknown"
+
     def handle_command(self, user: User, message: telebot.types.Message, text: str) -> None:
-        name = text[1:].split()[0].split("@")[0].lower() if len(text) > 1 else ""
-        found = self._services.registry.command(name)
+        found = self._services.registry.command(self.command_name(text))
         if found is None:
             self.send_core(user, "unknown_command")
             return
@@ -226,7 +243,7 @@ class Router:
                     continue
             except Exception as error:
                 print_error("Matcher failed in '" + module.name + "' - " +
-                            type(error).__name__ + ".", str(error))
+                            type(error).__name__ + ": " + user.label + ".", str(error))
                 continue
             if not self.may_use(module, user):
                 continue
@@ -253,7 +270,7 @@ class Router:
     def handle_callback(self, callback: telebot.types.CallbackQuery) -> None:
         self.answer(callback)
         user = self.load_user(callback.from_user)
-        print_log("Callback: " + user.label + ".", callback.data or "")
+        print_log("Callback (" + self.button_of(callback.data or "") + "): " + user.label + ".")
         screen = callback.message
         if not isinstance(screen, telebot.types.Message):
             self.send_core(user, "not_working_buttons")

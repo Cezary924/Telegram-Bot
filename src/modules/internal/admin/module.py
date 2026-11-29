@@ -4,6 +4,7 @@ import signal
 from core.api import AdvancedCtx, Button, Module, Role, View, bold, escape, labelled, italic
 from core import paths
 from core.loader import discover
+from core.log import log_files
 
 module = Module(name="admin", place=60, notifications="notifications_label",
                 icons={'name': "🛠️", 'title': "🛠️", 'notifications_label': "📢", 'previous': "⬅️", 'next': "➡️",
@@ -276,8 +277,7 @@ def wipe(ctx: AdvancedCtx) -> View:
 @module.callback("wipe_confirmed", role=Role.ADMIN)
 def confirm_wipe(ctx: AdvancedCtx) -> View:
     user_id = wanted_id(ctx)
-    ctx.users.delete(user_id)
-    ctx.log("Data of " + str(user_id) + " deleted")
+    ctx.forget(user_id)
     ctx.close_screen()
     return View(text=ctx.t("wipe_done"))
 
@@ -327,7 +327,7 @@ def send_announcement(ctx: AdvancedCtx) -> View:
             continue
         if ctx.notify(row['id'], View(ctx.text, parse_mode=None)):
             reached += 1
-    ctx.log("Announcement sent to " + str(reached) + " users", ctx.text)
+    ctx.log("Announcement sent to " + str(reached) + " users")
     ctx.close_screen()
     return View(text=ctx.t("announcement_done", reached=italic(reached)))
 
@@ -408,7 +408,7 @@ def open_log(ctx: AdvancedCtx) -> View:
 @module.view("log", parent="bot", title="bot_log")
 def log(ctx: AdvancedCtx) -> View:
     tail = read_log()
-    return View(text="```\n" + tail + "\n```" if tail else ctx.t("bot_log_none"))
+    return View(text="<pre>" + escape(tail) + "</pre>" if tail else ctx.t("bot_log_none"))
 
 
 def stop_process() -> None:
@@ -416,13 +416,13 @@ def stop_process() -> None:
 
 
 def read_log() -> str:
-    if not os.path.isdir(paths.log_dir):
-        return ""
-    files = sorted(name for name in os.listdir(paths.log_dir) if name.endswith(".log"))
-    if not files:
-        return ""
-    with open(os.path.join(paths.log_dir, files[-1]), encoding='utf8', errors='replace') as f:
-        return "".join(f.readlines()[-log_lines:]).strip()
+    lines: list[str] = []
+    for path in reversed(log_files()):
+        with open(path, encoding='utf8', errors='replace') as f:
+            lines = f.readlines()[-(log_lines - len(lines)):] + lines
+        if len(lines) >= log_lines:
+            break
+    return "".join(lines).strip()
 
 
 @module.callback("restart", role=Role.ADMIN)

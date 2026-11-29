@@ -3,6 +3,7 @@ import os
 import yaml
 
 from core import paths
+from core.utils import keep_secret
 
 default_worker_threads = 8
 modules_file = "modules.yaml"
@@ -25,6 +26,7 @@ class Config:
         self.is_beta = is_beta
         self._settings = load_yaml_file(paths.config_file("config.yaml"))
         self._tokens = load_yaml_file(paths.config_file("tokens.yaml"))
+        keep_secret(str(value) for value in self._tokens.values())
         self._modules = load_yaml_file(paths.config_file(modules_file), False)
 
     def setting(self, name: str, default: str | None = None) -> str:

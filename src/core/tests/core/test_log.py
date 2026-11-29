@@ -1,6 +1,9 @@
+import datetime
 import sys
 
-from core import log
+import pytest
+
+from core import log, utils
 from core.testing import printed
 
 
@@ -11,13 +14,13 @@ def test_print_log_frames_the_info(capsys):
     assert out.rstrip().endswith("|" + "=" * (log.line_length - 2) + "|")
 
 
-def test_print_log_includes_ascii_message(capsys):
-    log.print_log("URL received.", "https://example.com")
-    assert "'https://example.com'" in printed(capsys)
+def test_print_error_includes_an_ascii_detail(capsys):
+    log.print_error("It failed.", "No such host")
+    assert "'No such host'" in printed(capsys)
 
 
-def test_print_log_skips_non_ascii_message(capsys):
-    log.print_log("Message received.", "zażółć gęślą jaźń")
+def test_print_error_skips_a_non_ascii_detail(capsys):
+    log.print_error("It failed.", "zażółć gęślą jaźń")
     assert "zażółć" not in printed(capsys)
 
 
@@ -184,3 +187,93 @@ def test_a_bare_token_never_reaches_the_log(capsys):
     out = printed(capsys)
     assert pretend_token not in out
     assert "Token is <hidden>" in out
+
+
+def test_a_configured_secret_never_reaches_the_log(capsys, monkeypatch):
+    monkeypatch.setattr(utils, "secrets", set())
+    utils.keep_secret(["invented-key", "short"])
+    log.print_error("It failed.", "Bearer invented-key is short")
+    assert "'Bearer <hidden> is short'" in printed(capsys)
+
+
+@pytest.mark.parametrize("address, left", [
+    ("https://example.com/watch?v=1#part", "https://example.com"),
+    ("https://me:word@example.com/", "https://example.com"),
+    ("rtsp://example.com:554/live", "rtsp://example.com:554"), ("https://example.com?a=b@c", "https://example.com")])
+def test_only_the_host_of_an_address_is_logged(capsys, address, left):
+    log.print_error("It failed.", "Unsupported URL: " + address + " (caused by)")
+    assert "'Unsupported URL: " + left + " (caused by)'" in printed(capsys)
+
+
+def test_a_detail_cannot_pretend_to_be_an_entry(capsys):
+    log.print_error("It failed.", "first\n 2026-01-01 10:00:00 \nsecond")
+    assert "'first 2026-01-01 10:00:00 second'" in printed(capsys)
+
+
+class Day(datetime.date):
+    now = datetime.date(2026, 5, 31)
+
+    @classmethod
+    def today(cls):
+        return cls.now
+
+
+@pytest.fixture
+def log_dir(tmp_path, monkeypatch):
+    monkeypatch.setattr(log.paths, "log_dir", str(tmp_path))
+    return tmp_path
+
+
+def test_old_files_are_removed_and_others_stay(log_dir, monkeypatch):
+    monkeypatch.setattr(log.datetime, "date", Day)
+    for name in ["log_2026-04-30_10-00-00.log", "log_2026-05-01_10-00-00.log", "notes.log", ".gitkeep"]:
+        (log_dir / name).write_text("x")
+    log.remove_old()
+    assert sorted(path.name for path in log_dir.iterdir()) == [".gitkeep", "log_2026-05-01_10-00-00.log", "notes.log"]
+
+
+def test_every_day_gets_its_own_file(log_dir, monkeypatch):
+    names = iter(["log_2026-05-31_10-00-00.log", "log_2026-06-01_00-00-01.log"])
+    monkeypatch.setattr(log.datetime, "date", Day)
+    monkeypatch.setattr(log.Logger, "_name", staticmethod(lambda: str(log_dir / next(names))))
+    (log_dir / "log_2026-05-01_10-00-00.log").write_text("old")
+    logger = log.Logger()
+    logger.write("today\n")
+    monkeypatch.setattr(Day, "now", datetime.date(2026, 6, 1))
+    logger.write("tomorrow\n")
+    logger.write("later\n")
+    logger.close()
+    assert {path.name: path.read_text() for path in log_dir.iterdir()} == {
+        "log_2026-05-31_10-00-00.log": "today\n", "log_2026-06-01_00-00-01.log": "tomorrow\nlater\n"}
+
+
+old_entry = (" 2026-05-01 10:00:00 \n " + "-" * 144 + " \n Message: Ann (12). \n - 'my secret\nin two lines' \n"
+             + log.entry_end + "\n")
+
+
+def test_forgetting_removes_the_entries_of_one_person(log_dir, monkeypatch):
+    logger = log.Logger()
+    monkeypatch.setattr(sys, "stdout", logger)
+    log.print_banner("Bot", True)
+    log.print_log("Message (text): user 12.")
+    log.print_log("Message (text): user 123.")
+    log.print_log("Role of 12 changed to GUEST: user 5.")
+    (log_dir / "log_2026-05-01_10-00-00.log").write_text(old_entry + old_entry.replace("(12)", "(34)"))
+    monkeypatch.setattr(log, "keep_days", 100000)
+    log.forget(12)
+    log.print_log("After.")
+    logger.close()
+    old, current = [path.read_text() for path in sorted(log_dir.iterdir())]
+    assert old == old_entry.replace("(12)", "(34)")
+    assert "has been started" in current and "user 123." in current and "After." in current
+    assert "user 12." not in current and "Role of 12" not in current
+
+
+def test_a_file_that_cannot_be_cleaned_is_reported(log_dir, capsys, monkeypatch):
+    def refuse(_path, _named):
+        raise PermissionError("no")
+
+    (log_dir / "log_2026-05-01_10-00-00.log").write_text(old_entry)
+    monkeypatch.setattr(log, "drop_entries", refuse)
+    log.forget(12)
+    assert "ERROR: Could not clean log_2026-05-01_10-00-00.log - PermissionError." in printed(capsys)

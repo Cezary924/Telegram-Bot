@@ -65,7 +65,8 @@ class Assistant:
             if outcome.then is not None and (is_confirmed or not action.is_confirmed):
                 return Outcome.done(outcome.then())
         except Exception as error:
-            print_error("Action failed in '" + module.name + "' - " + type(error).__name__ + ".", str(error))
+            print_error("Action failed in '" + module.name + "' - " + type(error).__name__ + ": "
+                        + self._user.label + ".", str(error))
             return Outcome.refused(self.core_text("error"))
         return outcome
 
@@ -79,7 +80,8 @@ class Assistant:
         try:
             text = summary(create_context(self._services, module, self._user)) or ""
         except Exception as error:
-            print_error("Context failed in '" + module.name + "' - " + type(error).__name__ + ".", str(error))
+            print_error("Context failed in '" + module.name + "' - " + type(error).__name__ + ": "
+                        + self._user.label + ".", str(error))
             return ""
         lines = [line.strip() for line in plain(text).split("\n") if line.strip()]
         return "\n".join(lines[:context_lines])[:context_size]

@@ -10,6 +10,7 @@ def app(tmp_path, monkeypatch):
     """A Bot with every module loaded, an empty database and a fake Telegram."""
     monkeypatch.setattr(paths, "config_dir", str(tmp_path))
     monkeypatch.setattr(paths, "db_dir", str(tmp_path / "db"))
+    monkeypatch.setattr(paths, "log_dir", str(tmp_path / "log"))
     (tmp_path / "config.yaml").write_text(
         "bot_name: DemoBot\ngithub_username: someone\ngithub_repo: repo\ntelegram_username: someone\n",
         encoding='utf8')

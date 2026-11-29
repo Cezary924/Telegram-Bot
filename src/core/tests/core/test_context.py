@@ -38,7 +38,7 @@ def test_user_from_row(storage, user):
 
 
 def test_user_label(person):
-    assert person.label == "First (1)"
+    assert person.label == "user 1"
 
 
 def test_text_uses_the_module_namespace_and_user_language(ctx):
@@ -189,12 +189,12 @@ def test_the_file_limit_is_the_one_telegram_allows(ctx):
 
 def test_log_names_the_user(ctx, capsys):
     ctx.log("Something happened")
-    assert "Something happened: First (1)." in printed(capsys)
+    assert "Something happened: user 1." in printed(capsys)
 
 
 def test_error_names_the_module(ctx, capsys):
     ctx.error("Something broke")
-    assert "ERROR: Something broke in 'module1'." in printed(capsys)
+    assert "ERROR: Something broke in 'module1': user 1." in printed(capsys)
 
 
 def test_internal_module_gets_the_advanced_context(services, module, person):
