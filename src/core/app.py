@@ -64,7 +64,8 @@ class App:
                                job.interval, job.is_aligned)
 
     def build_bot(self) -> telebot.TeleBot:
-        bot = telebot.TeleBot(self.config.telegram_token, num_threads=self.config.worker_threads)
+        bot = telebot.TeleBot(self.config.telegram_token, num_threads=self.config.worker_threads,
+                              disable_web_page_preview=True)
         self.services.bot = bot
         self.router.register(bot)
         return bot
