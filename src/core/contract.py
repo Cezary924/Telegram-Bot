@@ -102,7 +102,7 @@ def check_yaml_traps(module: Module) -> list[str]:
     problems = []
     for name in yaml_files(directory):
         with open(os.path.join(directory, name), encoding='utf8') as f:
-            data = yaml.load(f, Loader=yaml.Loader) or {}
+            data = yaml.load(f, Loader=yaml.SafeLoader) or {}
         for key, value in flat_pairs(data):
             if isinstance(key, bool):
                 problems.append("'" + name + "' has a key YAML read as a boolean - rename it")
@@ -147,7 +147,7 @@ def text_problems(directory: str) -> list[str]:
     for name in yaml_files(directory):
         path = os.path.join(directory, name)
         with open(path, encoding='utf8') as f:
-            tree = yaml.compose(f, Loader=yaml.Loader)
+            tree = yaml.compose(f, Loader=yaml.SafeLoader)
         for key in quoted_keys(tree):
             problems.append("'" + name + "' quotes '" + key + "' - write it bare")
         for key in repeated_keys(tree):

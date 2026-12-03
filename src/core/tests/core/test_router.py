@@ -1,4 +1,5 @@
 import threading
+from types import SimpleNamespace
 
 import pytest
 import telebot
@@ -723,9 +724,9 @@ def test_a_personal_matcher_sees_the_person_and_their_data(router, bot, services
 def named(tmp_path, services, bot):
     """A Router whose configuration names someone as the Bot owner."""
 
-    def build(username: str) -> Router:
+    def build(username: str, user_id: str = "") -> Router:
         (tmp_path / "config.yaml").write_text(
-            "bot_name: Bot\ntelegram_username: " + username + "\n", encoding='utf8')
+            "bot_name: Bot\ntelegram_username: " + username + "\ntelegram_id: " + user_id + "\n", encoding='utf8')
         services.config = Config()
         services.catalog.load_core()
         services.registry = Registry()
@@ -748,6 +749,19 @@ def test_a_leading_at_sign_and_letter_case_are_ignored(named, services):
 def test_somebody_else_is_not_promoted(named, services):
     named("someone").handle_message(make_message("/command1", user_id=7))
     assert services.storage.users.get_role(7) == Role.GUEST
+
+
+def test_the_id_in_the_config_matters_more_than_the_name(named, services):
+    router = named("username", "8")
+    router.handle_message(make_message("/command1", user_id=7))
+    assert services.storage.users.get_role(7) == Role.GUEST
+    router.handle_message(make_message("/command1", user_id=8))
+    assert services.storage.users.get_role(8) == Role.ADMIN
+
+
+def test_an_id_left_as_in_the_example_is_ignored(named, services):
+    named("username", "XYZ").handle_message(make_message("/command1", user_id=7))
+    assert services.storage.users.get_role(7) == Role.ADMIN
 
 
 def test_nobody_is_promoted_when_an_admin_is_already_there(named, services):
@@ -864,3 +878,15 @@ def test_the_log_names_the_button_without_its_arguments(router, settled, capsys,
     router.handle_callback(make_callback(data))
     out = printed(capsys)
     assert "Callback (" + button + "): user 1." in out and "80kg" not in out
+
+
+def test_too_many_tasks_of_one_person_are_refused(router, bot, services, settled, monkeypatch):
+    released = threading.Event()
+    monkeypatch.setattr("core.router.task_limit", 2)
+    person = router.load_user(not_none(make_message("hi").from_user))
+    other = router.load_user(not_none(make_message("hi", user_id=2).from_user))
+    for owner in (person, person, person, other):
+        router.start_task(module1, lambda _ctx: released.wait(5) and None, SimpleNamespace(user=owner), owner)
+    released.set()
+    router.wait_for_tasks()
+    assert [(one.chat_id, one.text) for one in bot.sent] == [(1, core_text(services, "too_many_tasks"))]

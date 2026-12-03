@@ -271,6 +271,15 @@ def test_the_bot_screen_shows_the_version(boss, bot):
                                                       "core:back", "core:home", "core:close"]
 
 
+def test_a_former_admin_cannot_step_back_into_the_menu(boss, bot):
+    open_menu(boss)
+    press(boss, "admin:users")
+    boss.storage.users.set_role(1, Role.GUEST)
+    press(boss, "core:back")
+    assert bot.last.text.startswith("Sorry, you cannot use this command")
+    assert boss.storage.navigation.current(1) is None
+
+
 def test_the_log_screen_reads_the_newest_file(boss, bot, tmp_path, monkeypatch):
     monkeypatch.setattr(admin.paths, "log_dir", str(tmp_path))
     (tmp_path / "log_2026-01-01.log").write_text("".join(str(one) + "\n" for one in range(100)), encoding='utf8')

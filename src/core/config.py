@@ -17,7 +17,7 @@ def load_yaml_file(path: str, is_required: bool = True) -> dict:
             raise FileNotFoundError("Missing config file: " + path)
         return {}
     with open(path, encoding='utf8') as f:
-        data = yaml.load(f, Loader=yaml.Loader)
+        data = yaml.load(f, Loader=yaml.SafeLoader)
     return data if data else {}
 
 
@@ -67,6 +67,10 @@ class Config:
     @property
     def telegram_username(self) -> str:
         return self.setting('telegram_username', "")
+
+    @property
+    def telegram_id(self) -> str:
+        return self.setting('telegram_id', "")
 
     @property
     def github_username(self) -> str:

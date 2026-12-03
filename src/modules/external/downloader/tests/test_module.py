@@ -1,6 +1,7 @@
 import json
 import os
 import socket
+import time
 
 import pytest
 from yt_dlp import YoutubeDL
@@ -481,8 +482,8 @@ class Page:
     def __init__(self, body: bytes):
         self.body = body
 
-    def read(self) -> bytes:
-        return self.body
+    def read(self, size: int) -> bytes:
+        return self.body[:size]
 
 
 class Web:
@@ -640,3 +641,20 @@ def test_a_local_address_is_never_reached(tmp_path):
             downloader.download("http://127.0.0.1:" + str(camera.getsockname()[1]) + "/clip.mp4", str(tmp_path), 1000)
         with pytest.raises(TimeoutError):
             camera.accept()
+
+
+def test_only_two_downloads_run_at_once(app, monkeypatch):
+    running, most = [], []
+
+    def download(_url, _path, _limit, _kind):
+        running.append(1)
+        most.append(len(running))
+        time.sleep(0.05)
+        running.pop()
+        return []
+
+    monkeypatch.setattr(downloader, "download", download)
+    for number in range(5):
+        app.router.handle_message(make_message(link1 + str(number)))
+    app.router.wait_for_tasks()
+    assert len(most) == 5 and max(most) == 2

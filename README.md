@@ -24,9 +24,11 @@ pip install -r requirements.txt
    github_repo: your_github_repo_name
    github_username: your_github_username
    telegram_username: your_telegram_username
+   telegram_id: your_telegram_id
    ```
    > Write the username without the ```@```. The person it belongs to becomes the first Administrator of the Bot, as
-   > long as there is no Administrator yet.
+   > long as there is no Administrator yet. The ```telegram_id``` is optional and safer: with it the name no longer
+   > decides, because a name can be taken over by somebody else.
     - the ```tokens.yaml``` file in the *config* folder and write the following code to it:
    ```
    telegram: your_telegram_token

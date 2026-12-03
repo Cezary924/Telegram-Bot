@@ -515,6 +515,17 @@ def test_an_album_is_one_message(chat, bot, model, monkeypatch):
     assert len(answers(bot)) == 1
 
 
+def test_the_biggest_album_fits_in_the_limit_of_tasks(chat, bot, model, monkeypatch):
+    monkeypatch.setattr(llm, "album_wait", 0.5)
+    for number in range(10):
+        bot.downloads["photo" + str(number)] = b"jpeg"
+        chat.router.handle_message(make_message("", message_id=100 + number,
+                                                media=photo("photo" + str(number)) | {'media_group_id': "g1"}))
+    chat.router.wait_for_tasks()
+    assert model.asked[0][-1]['content'][1:] == [picture(b"jpeg")] * 10
+    assert len(answers(bot)) == 1
+
+
 def test_a_photo_waiting_for_the_choice_is_kept(chat, bot, model):
     bot.downloads["photo1"] = b"jpeg1"
     say(chat, "first")
