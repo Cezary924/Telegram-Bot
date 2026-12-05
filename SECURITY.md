@@ -1,19 +1,15 @@
 # Security Policy
 
-## Current Version
-
-Currently, the latest version of Telegram Bot is **2.0.0**. An information about the newest update can be found in the
-Releases section.
-
 ## Supported Versions
 
-A release stays partially supported until three more minor versions have come out after it.
+The latest version can be found in the [Releases](https://github.com/Cezary924/Telegram-Bot/releases) section. A release
+stays partially supported until three more minor versions have come out after it.
 
-|      Version      |   Support status   |
-|:-----------------:|:------------------:|
-|      _2.0.x_      | :white_check_mark: |
-| _1.41.x - 1.39.x_ | :heavy_check_mark: |
-| _1.38.x - 0.1.x_  |        :x:         |
+|              Version              |   Support status   |
+|:---------------------------------:|:------------------:|
+|      The latest minor version      | :white_check_mark: |
+| The three minor versions before it | :heavy_check_mark: |
+|          Anything older           |        :x:         |
 
 :white_check_mark: - _Fully supported_ - You can expect to get an update on every reported vulnerability/problem.
 
@@ -24,5 +20,7 @@ script.
 
 ## Reporting a Vulnerability
 
-To report a vulnerability, please create an issue. Most reported vulnerability should be accepted. You can expect to get
-an update on a reported vulnerability at least once a week.
+Please, do not create a public issue. Report the vulnerability privately with the
+[Report a vulnerability](https://github.com/Cezary924/Telegram-Bot/security/advisories/new) button in the Security tab.
+Most reported vulnerabilities should be accepted. You can expect to get an update on a reported vulnerability at least
+once a week.

@@ -3,8 +3,20 @@ services:
     build: .
     container_name: telegram-bot
     restart: always
+    user: "1000:1000"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 2g
+    pids_limit: 512
+    tmpfs: ["/tmp"]
     volumes:
-      - ./:/app
+      - ./:/app:ro
+      - ./config:/app/config
+      - ./config/tokens.yaml:/app/config/tokens.yaml:ro
+      - ./db:/app/db
+      - ./log:/app/log
+      - ./tmp:/app/tmp
     healthcheck:
       test: ["CMD-SHELL", "grep -qa bot.py /proc/*/cmdline"]
       interval: 60s
