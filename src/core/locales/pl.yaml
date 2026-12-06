@@ -41,6 +41,7 @@ assistant:
 bot_started: Bot został uruchomiony pomyślnie!
 bot_stopped: Bot został wyłączony!
 bot_failed: Bot napotkał błąd!
+backup_failed: Nie udało się zrobić cotygodniowej kopii zapasowej, Bot próbuje dalej
 
 new_user:
   text: Bot poznał nowego użytkownika

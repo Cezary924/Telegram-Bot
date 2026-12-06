@@ -20,12 +20,14 @@ def test_root_holds_project_dirs():
     assert os.path.isdir(paths.config_dir)
     assert os.path.isdir(paths.db_dir)
     assert os.path.isdir(paths.log_dir)
+    assert os.path.isdir(paths.backup_dir)
 
 
 def test_helpers_join_names():
     assert paths.config_file("config.yaml") == os.path.join(paths.config_dir, "config.yaml")
     assert paths.db_file("bot.db") == os.path.join(paths.db_dir, "bot.db")
     assert paths.log_file("log.log") == os.path.join(paths.log_dir, "log.log")
+    assert paths.backup_file("backup.zip") == os.path.join(paths.backup_dir, "backup.zip")
 
 
 def test_paths_do_not_depend_on_cwd(tmp_path, monkeypatch):

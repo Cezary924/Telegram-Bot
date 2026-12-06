@@ -51,6 +51,16 @@ python src/bot.py
 
 2. Gotowe!
 
+## 💾 Kopie zapasowe
+
+W każdą niedzielę o 4 rano Bot pakuje bazę danych, ```config.yaml``` i ```modules.yaml``` do zipa w folderze *backup*.
+Trzyma wszystkie kopie z ostatniego miesiąca i po ostatniej z każdego z jedenastu wcześniejszych. Administrator może
+zrobić kopię w dowolnej chwili w ```/admin```.
+> Plik ```tokens.yaml``` nigdy nie trafia do kopii, więc tokeny trzymaj też gdzie indziej.
+
+Aby przywrócić kopię, zatrzymaj Bota, rozpakuj zip i przenieś ```bot.db``` do folderu *db*, a pliki konfiguracji do
+folderu *config*.
+
 ## 🧩 Moduły
 
 Każda funkcja jest modułem - katalogiem, który Bot wczytuje przy starcie. Moduły funkcji da się wyłączyć w

@@ -4,6 +4,7 @@
 .env
 /db/*.db
 /log/*.log
+/backup/*.zip*
 .coverage
 .pytest_cache/
 /tmp/

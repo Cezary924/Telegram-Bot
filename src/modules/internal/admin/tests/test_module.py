@@ -1,7 +1,7 @@
 import pytest
 
 from core.roles import Role
-from core.testing import make_callback, make_message
+from core.testing import make_callback, make_message, printed
 from modules.internal.admin import module as admin
 
 
@@ -267,7 +267,7 @@ def test_the_bot_screen_shows_the_version(boss, bot):
     open_menu(boss)
     press(boss, "admin:bot")
     assert "Version: <i>" in bot.last.text
-    assert [data for _, data in bot.last.buttons] == ["admin:log", "admin:restart",
+    assert [data for _, data in bot.last.buttons] == ["admin:log", "admin:backup", "admin:restart",
                                                       "core:back", "core:home", "core:close"]
 
 
@@ -297,6 +297,32 @@ def test_the_log_screen_survives_an_empty_directory(boss, bot, tmp_path, monkeyp
     press(boss, "admin:bot")
     press(boss, "admin:log")
     assert bot.last.text.endswith("There is nothing in the log yet.")
+
+
+def test_a_backup_is_made_on_demand(boss, bot):
+    open_menu(boss)
+    press(boss, "admin:bot")
+    press(boss, "admin:backup")
+    assert "There is no backup yet\nBackups: <i>0</i>" in bot.last.text
+    press(boss, "admin:backup_make")
+    boss.router.wait_for_tasks()
+    assert bot.last.text.endswith("The backup has been made ✅")
+    open_menu(boss)
+    press(boss, "admin:bot")
+    press(boss, "admin:backup")
+    assert "Last backup: <i>" in bot.last.text and "Backups: <i>1</i>" in bot.last.text
+
+
+def test_a_backup_that_fails_says_so(boss, bot, monkeypatch, capsys):
+    def refuse(_backups):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("core.backup.Backups.make", refuse)
+    open_menu(boss)
+    press(boss, "admin:backup_make")
+    boss.router.wait_for_tasks()
+    assert bot.last.text.endswith("The backup could not be made, the log says why 💔")
+    assert "Could not make a backup - OSError in 'admin': user 1." in printed(capsys)
 
 
 def test_restarting_asks_first(boss, bot, monkeypatch):

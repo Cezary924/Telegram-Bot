@@ -15,6 +15,7 @@ services:
       - ./config:/app/config
       - ./config/tokens.yaml:/app/config/tokens.yaml:ro
       - ./db:/app/db
+      - ./backup:/app/backup
       - ./log:/app/log
       - ./tmp:/app/tmp
     healthcheck:

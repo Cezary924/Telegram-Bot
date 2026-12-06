@@ -11,6 +11,7 @@ import telebot
 from telebot.apihelper import ApiException, ApiTelegramException
 
 from core import form as forms, log as logs, paths
+from core.backup import Backups
 from core.config import Config
 from core.db.access import Access
 from core.db.module_db import ModuleDatabase
@@ -450,6 +451,10 @@ class AdvancedCtx(Ctx):
     @property
     def access(self) -> Access:
         return self._services.storage.access
+
+    @property
+    def backups(self) -> Backups:
+        return self._services.backups
 
     def can_use(self, module_name: str) -> bool:
         return can_use(self._services, self.user, module_name)

@@ -41,6 +41,7 @@ assistant:
 bot_started: The Bot has been started successfully!
 bot_stopped: The Bot has been stopped!
 bot_failed: The Bot has encountered an error!
+backup_failed: The weekly backup could not be made, the Bot keeps trying
 
 new_user:
   text: A new user has met the Bot

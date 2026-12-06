@@ -46,6 +46,14 @@ class Database:
             (prefix + "%", ))
         return [row['name'] for row in rows]
 
+    def copy_to(self, path: str) -> None:
+        copy = sqlite3.connect(path)
+        try:
+            with self._lock:
+                self._connection.backup(copy)
+        finally:
+            copy.close()
+
     def close(self) -> None:
         with self._lock:
             self._connection.commit()

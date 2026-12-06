@@ -51,6 +51,16 @@ python src/bot.py
 
 2. Enjoy!
 
+## 💾 Backups
+
+Every Sunday at 4 in the morning the Bot packs its database, ```config.yaml``` and ```modules.yaml``` into a zip in the
+*backup* folder. It keeps all of the last month and the last one of each of the eleven months before. The Administrator
+can make one at any time in ```/admin```.
+> The ```tokens.yaml``` file is never included, so keep the tokens somewhere else as well.
+
+To restore a backup, stop the Bot, unpack the zip and put ```bot.db``` in the *db* folder and the config files in the
+*config* folder.
+
 ## 🧩 Modules
 
 Every feature is a module - a directory the Bot loads on start. Feature modules can be turned off in

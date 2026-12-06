@@ -10,13 +10,15 @@ module = Module(name="admin", place=60, notifications="notifications_label",
                 icons={'name': "🛠️", 'title': "🛠️", 'notifications_label': "📢", 'previous': "⬅️", 'next': "➡️",
                        'users': "🙋", 'users_list': "📋", 'users_search': "🔍", 'users_forward': "↪️", 'user_role': "🎖️",
                        'user_wipe': "🗑️", 'statistics': "📊", 'announcement': "📢", 'alerts': "🔔", 'modules': "🧩",
-                       'bot': "🤖", 'bot_log': "📃", 'bot_restart': "🔄", 'user_access': "🔑", 'default_access': "🚪"},
+                       'bot': "🤖", 'bot_log': "📃", 'bot_backup': "💾",
+                       'bot_restart': "🔄", 'user_access': "🔑", 'default_access': "🚪"},
                 endings={'users_search_missing': "😞", 'users_forward_text': "😁", 'users_forward_missing': "😐",
                          'role_done': "✅", 'wipe_done': "✅", 'announcement_done': "✅", 'alerts_done': "✅",
-                         'modules_done': "✅"})
+                         'modules_done': "✅", 'bot_backup_done': "✅", 'bot_backup_failed': "💔"})
 
 page_size = 8
 log_lines = 30
+date_format = "%Y-%m-%d %H:%M"
 alerts_key = "alerts"
 manageable_roles = [Role.BANNED, Role.GUEST, Role.ADMIN]
 allowed_mark = "✅"
@@ -397,6 +399,7 @@ def bot_menu(ctx: AdvancedCtx) -> View:
     return View(text=labelled(ctx.t("labels.version"), ctx.version) + "\n"
                 + labelled(ctx.t("labels.uptime"), uptime_text(ctx)),
                 buttons=[Button(ctx.t("bot_log"), "log"),
+                         Button(ctx.t("bot_backup"), "backup"),
                          Button(ctx.t("bot_restart"), "restart")])
 
 
@@ -423,6 +426,32 @@ def read_log() -> str:
         if len(lines) >= log_lines:
             break
     return "".join(lines).strip()
+
+
+@module.callback("backup", role=Role.ADMIN)
+def open_backup(ctx: AdvancedCtx) -> View:
+    return backup(ctx)
+
+
+@module.view("backup", parent="bot", title="bot_backup")
+def backup(ctx: AdvancedCtx) -> View:
+    last = ctx.backups.last()
+    text = labelled(ctx.t("labels.last_backup"), last.strftime(date_format)) if last else ctx.t("bot_backup_none")
+    return View(text=text + "\n" + labelled(ctx.t("labels.backups"), len(ctx.backups.names())) + "\n\n"
+                + ctx.t("bot_backup_text"),
+                buttons=[Button(ctx.t("bot_backup_make"), "backup_make")])
+
+
+@module.callback("backup_make", role=Role.ADMIN, is_background=True)
+def make_backup(ctx: AdvancedCtx) -> View:
+    ctx.close_screen()
+    try:
+        ctx.backups.make()
+    except Exception as error:
+        ctx.error("Could not make a backup - " + type(error).__name__, str(error))
+        return View(text=ctx.t("bot_backup_failed"))
+    ctx.log("Backup asked for")
+    return View(text=ctx.t("bot_backup_done"))
 
 
 @module.callback("restart", role=Role.ADMIN)
