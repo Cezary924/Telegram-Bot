@@ -366,6 +366,29 @@ def test_nothing_fits_when_even_the_smallest_is_too_big(tmp_path, with_ffmpeg):
     assert downloader.video_formats(options(tmp_path), info, 50 * megabyte) == []
 
 
+def test_a_film_without_a_format_to_take_is_not_called_too_big(app, bot, monkeypatch, capsys):
+    monkeypatch.setattr(downloader, "has_ffmpeg", lambda: False)
+    info = video_info(stream("a", size=megabyte, is_sound=True), stream("v480", 480, megabyte))
+    monkeypatch.setattr(downloader, "look_up", lambda _tool, _url: info)
+    send(app, link1)
+    assert "could not download" in bot.last.text
+    out = printed(capsys)
+    assert "NoFormat" in out and "ffmpeg is missing or does not run" in out
+
+
+def test_a_film_without_a_format_does_not_hold_back_the_others(tmp_path, monkeypatch):
+    info = video_info(stream("v480", 480, megabyte))
+    monkeypatch.setattr(downloader, "look_up", lambda _tool, _url: {'_type': "playlist", 'entries': [info, info]})
+
+    def download_one(_entry, folder, *_):
+        if folder.endswith("0"):
+            raise downloader.NoFormat
+        return make_file(folder, "film.mp4")
+
+    monkeypatch.setattr(downloader, "download_one", download_one)
+    assert [kind for _, kind in downloader.download(link1, str(tmp_path), 100)] == ["video"]
+
+
 def test_a_film_too_big_after_all_is_tried_again_one_size_down(tmp_path, monkeypatch, with_ffmpeg):
     info = video_info(stream("a", is_sound=True), stream("v720", 720), stream("v480", 480))
     monkeypatch.setattr(downloader, "look_up", lambda _tool, _url: info)

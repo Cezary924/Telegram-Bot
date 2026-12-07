@@ -63,6 +63,10 @@ class TooBig(Exception):
     pass
 
 
+class NoFormat(Exception):
+    pass
+
+
 def is_link(text: str) -> bool:
     parts = text.split()
     if len(parts) != 1:
@@ -205,15 +209,18 @@ def fetch(options: dict, info: dict) -> bool:
 
 
 def video_formats(options: dict, info: dict, limit: int) -> list[str]:
-    fitting = []
+    fitting, is_offered = [], False
     for height in [None] + heights(info):
         wanted = video_format(height)
         selected = resolve(options, info, wanted)
         if selected is None:
             continue
+        is_offered = True
         size = estimated_size(selected)
         if size is None or size <= limit:
             fitting.append(wanted)
+    if not is_offered:
+        raise NoFormat("The page offers no film that can be taken")
     return fitting
 
 
@@ -330,12 +337,19 @@ def download(url: str, path: str, limit: int, kind: str = video) -> list[tuple[s
         entries = entries_of(info)
         pictures = save_pictures(tool, picture_urls(tool, info, entries), path)
     pieces: list[tuple[str, str]] = [(picture, photo) for picture in pictures]
+    missing: NoFormat | None = None
     for number, entry in enumerate([entry for entry in entries if is_video(entry)]):
         folder = os.path.join(path, str(number))
         os.makedirs(folder, exist_ok=True)
-        found = download_one(entry, folder, limit, kind, cookies)
+        try:
+            found = download_one(entry, folder, limit, kind, cookies)
+        except NoFormat as error:
+            missing = error
+            continue
         if found is not None:
             pieces.append((found, kind))
+    if missing is not None and not pieces:
+        raise missing
     return pieces
 
 
