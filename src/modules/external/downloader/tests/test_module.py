@@ -374,6 +374,7 @@ def test_a_film_too_big_after_all_is_tried_again_one_size_down(tmp_path, monkeyp
     def fetch(fetch_options, _info):
         tried.append(fetch_options['format'])
         make_file(os.path.dirname(fetch_options['outtmpl']), "film.mp4", 200 if len(tried) == 1 else 50)
+        return True
 
     monkeypatch.setattr(downloader, "fetch", fetch)
     found = downloader.download(link1, str(tmp_path), 100)
@@ -391,6 +392,7 @@ def test_sound_gets_its_tags_and_a_bitrate_that_fits(tmp_path, monkeypatch):
         seen['tags'] = (fetched['artist'], fetched['track'])
         seen['bitrate'] = fetch_options['postprocessors'][0]['preferredquality']
         make_file(os.path.dirname(fetch_options['outtmpl']), "Rick Astley - Never Gonna Give You Up.mp3")
+        return True
 
     monkeypatch.setattr(downloader, "fetch", fetch)
     found = downloader.download(link1, str(tmp_path), 50 * megabyte, "audio")
@@ -676,6 +678,69 @@ def test_a_download_does_not_last_forever(endless, tmp_path, monkeypatch):
     monkeypatch.setattr(downloader, "longest_download", -1)
     with pytest.raises(DownloadError, match="too long"):
         downloader.download(endless, str(tmp_path), 10 ** 9)
+
+
+def playlist(name: str, parts: int) -> bytes:
+    return ("#EXTM3U\n#EXT-X-TARGETDURATION:2\n" + "".join(
+        "#EXTINF:2.0,\n" + name + str(number) + ".ts\n" for number in range(parts)) + "#EXT-X-ENDLIST\n").encode()
+
+
+shape = b'#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=256x144,CODECS="avc1.4d400c,mp4a.40.2"'
+films = {"/film.m3u8": b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="en",DEFAULT=YES,URI="sound.m3u8"\n' +
+                       shape + b',AUDIO="a"\npicture.m3u8\n',
+         "/whole.m3u8": b"#EXTM3U\n" + shape + b"\npicture.m3u8\n",
+         "/picture.m3u8": playlist("picture", 5), "/sound.m3u8": playlist("sound", 30)}
+
+
+class Films(StreamRequestHandler):
+    def handle(self) -> None:
+        path = self.rfile.readline().decode().split()[1]
+        while self.rfile.readline().strip():
+            pass
+        body = films.get(path, b"x" * 10000)
+        kind = "application/vnd.apple.mpegurl" if "m3u8" in path else "video/mp2t"
+        status = "404 Not Found" if "missing" in path else "200 OK"
+        self.wfile.write(("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Type: " + kind +
+                          "\r\nContent-Length: " + str(len(body)) + "\r\n\r\n").encode() + body)
+
+
+@pytest.fixture
+def cinema(monkeypatch) -> Iterator[str]:
+    build = downloader.build_options
+    monkeypatch.setattr("core.web.is_public", lambda _address: True)
+    monkeypatch.setattr(downloader, "has_ffmpeg", lambda: True)
+    monkeypatch.setattr(downloader, "build_options", lambda *arguments, **wanted: {
+        **build(*arguments, **wanted), 'fixup': "never", 'allow_unplayable_formats': True})
+    with ThreadingTCPServer(("127.0.0.1", 0), Films) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield "http://127.0.0.1:" + str(server.server_address[1])
+        server.shutdown()
+
+
+def test_a_film_whose_sound_is_too_big_is_not_sent_silent(cinema, tmp_path):
+    assert downloader.download(cinema + "/film.m3u8", str(tmp_path), 100000) == []
+
+
+def test_a_film_within_the_limit_is_taken(cinema, tmp_path):
+    found = downloader.download(cinema + "/whole.m3u8", str(tmp_path), 100000)
+    assert [os.path.getsize(path) for path, _ in found] == [50000]
+
+
+def test_the_source_of_a_sound_may_be_bigger_than_the_sound(tmp_path):
+    for kind, limit in (("audio", downloader.sound_source_limit), ("video", 100)):
+        found = options(tmp_path, kind)
+        assert found['max_filesize'] == limit
+        assert found['external_downloader_args'] == {'ffmpeg_o': ["-fs", str(limit)]}
+        found['progress_hooks'][0]({'downloaded_bytes': limit})
+        with pytest.raises(downloader.TooBig):
+            found['progress_hooks'][0]({'downloaded_bytes': limit + 1})
+
+
+def test_the_name_of_a_file_stays_out_of_the_log(cinema, app, capsys):
+    send(app, cinema + "/missing%20papers:%20Ann.mp4")
+    out = printed(capsys)
+    assert "papers" not in out and "Ann" not in out and "[generic] " in out and "404" in out
 
 
 @pytest.mark.parametrize("live", [{'is_live': True}, {'live_status': "is_live"}])

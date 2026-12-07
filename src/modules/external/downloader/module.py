@@ -39,6 +39,7 @@ fallback_heights = (1080, 720, 480, 360, 240, 144)
 redirects = 5
 downloading = threading.BoundedSemaphore(2)
 longest_download = 10 * 60
+sound_source_limit = 300 * 1024 * 1024
 cookies_name = "cookies.txt"
 photo = "photo"
 photo_limit = 10 * 1024 * 1024
@@ -115,14 +116,16 @@ def watch(limit: int) -> Callable[[dict], None]:
 
 
 def build_options(path: str, limit: int, kind: str = video, cookies: str = "", is_lookup: bool = False) -> dict:
+    source_limit = max(limit, sound_source_limit) if kind == audio else limit
     options: dict[str, object] = {'quiet': True, 'noprogress': True, 'no_warnings': True, 'noplaylist': True,
                                   'outtmpl': os.path.join(path, name_template),
                                   'proxy': proxy_address(),
                                   'http_headers': {'User-Agent': browser_agent},
                                   'cookiefile': cookies or os.path.join(path, cookies_name),
                                   'ignore_no_formats_error': is_lookup,
-                                  'max_filesize': limit,
-                                  'progress_hooks': [watch(limit)]}
+                                  'max_filesize': source_limit,
+                                  'external_downloader_args': {'ffmpeg_o': ["-fs", str(source_limit)]},
+                                  'progress_hooks': [watch(source_limit)]}
     if kind == audio:
         options['format'] = audio_format
         options['outtmpl'] = os.path.join(path, sound_template)
@@ -191,12 +194,14 @@ def resolve(options: dict, info: dict, wanted: str) -> dict | None:
 
 
 # noinspection PyTypeChecker
-def fetch(options: dict, info: dict) -> None:
-    with YoutubeDL(options) as tool:
+def fetch(options: dict, info: dict) -> bool:
+    finished: list[str] = []
+    with YoutubeDL({**options, 'post_hooks': [finished.append]}) as tool:
         try:
             tool.process_ie_result(copy.deepcopy(info), download=True)
         except TooBig:
-            return
+            return False
+    return bool(finished)
 
 
 def video_formats(options: dict, info: dict, limit: int) -> list[str]:
@@ -308,11 +313,9 @@ def download_one(entry: dict, path: str, limit: int, kind: str, cookies: str) ->
     if kind == audio:
         entry['artist'], entry['track'] = tags(entry)
         options['postprocessors'][0]['preferredquality'] = str(bitrate(entry.get('duration'), limit))
-        fetch(options, entry)
-        return downloaded_file(path, limit)
+        return downloaded_file(path, limit) if fetch(options, entry) else None
     for wanted in video_formats(options, entry, limit):
-        fetch({**options, 'format': wanted}, entry)
-        found = downloaded_file(path, limit)
+        found = downloaded_file(path, limit) if fetch({**options, 'format': wanted}, entry) else None
         if found is not None:
             return found
         clear(path)
@@ -356,6 +359,13 @@ def chosen(ctx: Ctx) -> str:
     return wanted if wanted in choices else video
 
 
+def reason(error: Exception) -> str:
+    cause = error if isinstance(error, ExtractorError) else error.__context__
+    if isinstance(cause, ExtractorError):
+        return "[%s] %s" % (cause.ie, cause.orig_msg)
+    return media_id_pattern.sub(r"\1 ", str(error))
+
+
 def deliver(ctx: Ctx, url: str, kind: str) -> View | None:
     ctx.reply(View(text=ctx.t("working")))
     with ctx.workspace() as path:
@@ -364,7 +374,7 @@ def deliver(ctx: Ctx, url: str, kind: str) -> View | None:
                 pieces = download(url, path, ctx.file_limit, kind)
         except Exception as error:
             ctx.error("Could not download - " + type(error).__name__ + hint(),
-                      media_id_pattern.sub(r"\1 ", str(error)))
+                      reason(error))
             return View(text=ctx.t("failed"))
         if not pieces:
             return View(text=ctx.t("too_big"))

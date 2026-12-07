@@ -342,7 +342,8 @@ with ctx.workspace() as path:  # a temporary directory, removed even after a fai
 ```
 
 > The log says what happened, never what the person wrote: no texts, names or values. Files older than 30 days are
-> removed, and deleting the data of a user deletes the entries about them.
+> removed, and deleting the data of a user deletes the entries about them. Docker keeps the last megabyte of it on its
+> own.
 
 Internal modules get more:
 

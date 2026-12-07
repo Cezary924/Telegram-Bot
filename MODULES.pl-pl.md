@@ -341,7 +341,7 @@ with ctx.workspace() as path:  # katalog tymczasowy, kasowany także po błędzi
 ```
 
 > Log mówi, co się stało, a nigdy, co ktoś napisał: żadnych treści, imion ani wartości. Pliki starsze niż 30 dni są
-> kasowane, a usunięcie danych użytkownika usuwa też wpisy o nim.
+> kasowane, a usunięcie danych użytkownika usuwa też wpisy o nim. Ostatni megabajt trzyma u siebie także Docker.
 
 Moduły wewnętrzne dostają więcej:
 

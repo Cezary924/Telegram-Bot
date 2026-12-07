@@ -19,7 +19,7 @@ services:
       - ./log:/app/log
       - ./tmp:/app/tmp
     healthcheck:
-      test: ["CMD-SHELL", "grep -qa bot.py /proc/*/cmdline"]
+      test: ["CMD-SHELL", "grep -qa '[b]ot.py' /proc/*/cmdline"]
       interval: 60s
       timeout: 10s
       retries: 3
@@ -27,5 +27,5 @@ services:
     logging:
       driver: json-file
       options:
-        max-size: "10m"
-        max-file: "3"
+        max-size: "1m"
+        max-file: "1"

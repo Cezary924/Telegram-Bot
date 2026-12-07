@@ -63,7 +63,9 @@ jobs:
             python -m pytest -p no:cacheprovider'
 
       - name: Start the Bot
-        run: docker compose up --detach --wait --wait-timeout 180
+        run: |
+          docker compose up --detach --wait --wait-timeout 180
+          timeout 60 sh -c 'until docker compose logs | grep "has been started"; do sleep 2; done'
 
       - name: Check what it may write to
         run: |
