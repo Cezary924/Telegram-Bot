@@ -41,6 +41,45 @@ jobs:
         if: always()
         run: python .github/summary.py tests tests.xml >> "$GITHUB_STEP_SUMMARY"
 
+  container:
+    name: Container
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Build the image
+        run: |
+          cp config/config.example config/config.yaml
+          echo "telegram: '1:XYZ'" > config/tokens.yaml
+          sudo chown -R 1000:1000 config db log tmp backup
+          docker compose build
+
+      - name: Run the tests inside
+        run: |
+          docker compose run --rm --workdir /app --env PYTHONPATH=/tmp/tools telegram-bot sh -c '
+            pip install --quiet --target /tmp/tools "$(grep ^pytest== requirements-dev.txt)"
+            python -m pytest -p no:cacheprovider'
+
+      - name: Start the Bot
+        run: docker compose up --detach --wait --wait-timeout 180
+
+      - name: Check what it may write to
+        run: |
+          docker compose exec -T telegram-bot sh -c '
+            test "$(id -u)" = 1000 && test -s /app/db/bot.db || exit 1
+            for folder in config db log tmp backup; do
+              touch "/app/$folder/probe" && rm "/app/$folder/probe" || exit 1
+            done
+            for file in /probe /app/probe /app/src/probe /app/config/tokens.yaml; do
+              if touch "$file"; then exit 1; fi
+            done'
+
+      - name: Show what it said
+        if: always()
+        run: docker compose logs
+
   audit:
     name: Vulnerable dependencies
     runs-on: ubuntu-latest
@@ -69,7 +108,7 @@ jobs:
 
   summary:
     name: Jobs summary
-    needs: [ tests, audit, report ]
+    needs: [ tests, container, audit, report ]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -79,13 +118,14 @@ jobs:
         run: |
           python .github/summary.py jobs \
             "Tests=${{ needs.tests.result }}" \
+            "Container=${{ needs.container.result }}" \
             "Vulnerable dependencies=${{ needs.audit.result }}" \
             "Report a failed weekly run=${{ needs.report.result }}" \
             >> "$GITHUB_STEP_SUMMARY"
 
   report:
     name: Report a failed weekly run
-    needs: [ tests, audit ]
+    needs: [ tests, container, audit ]
     if: failure() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -99,7 +139,7 @@ jobs:
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           body=$(printf '%s\n\n%s\n' \
-            "Tests: ${{ needs.tests.result }}. Vulnerable dependencies: ${{ needs.audit.result }}." \
+            "Tests: ${{ needs.tests.result }}. Container: ${{ needs.container.result }}. Vulnerable dependencies: ${{ needs.audit.result }}." \
             "$RUN")
           number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
             --search "$TITLE in:title" --json number --jq '.[0].number // empty')
