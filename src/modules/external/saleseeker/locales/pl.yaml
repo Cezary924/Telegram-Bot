@@ -1,0 +1,42 @@
+name: Tropiciel obniżek
+description: Śledzi ceny produktów na Ceneo i daje Ci znać o każdej zmianie
+
+commands.saleseeker: Śledź ceny produktów na Ceneo
+
+title: Tropiciel obniżek
+how: Dodawaj produkty z Ceneo, a co godzinę sprawdzę ich ceny i dam Ci znać o każdej zmianie w większych sklepach
+add: Dodaj produkt
+products: Moje produkty
+one: Produkt
+link: Otwórz na Ceneo
+remove: Usuń
+
+labels:
+  lowest: Najniższa dotąd
+  checked: Sprawdzono
+ask: Napisz nazwę produktu albo wklej jego link z Ceneo
+pick_found: Wybierz produkt albo napisz inną nazwę
+pick:
+  text: Wybierz produkt, żeby zobaczyć jego ceny.
+  page: Strona {page} z {pages}, łącznie {total}
+previous: Poprzednia
+next: Następna
+
+saved: Produkt został dodany
+deleted: Produkt został usunięty
+gone: Tego produktu nie ma już na Twojej liście
+empty: Nie masz jeszcze żadnych produktów
+nothing: Nie znalazłem takiego produktu na Ceneo, napisz nazwę inaczej albo wklej link
+no_offers: Żaden z większych sklepów go teraz nie sprzedaje, dam Ci znać, gdy się pojawi
+already: Ten produkt jest już na Twojej liście
+full: Masz już {limit} produktów, usuń któryś, żeby dodać następny
+unreachable: Ceneo teraz nie odpowiada, spróbuj ponownie później
+sure: Czy na pewno chcesz usunąć ten produkt?
+
+change:
+  down: było {price}
+  up: było {price}
+  new: nowy na Ceneo
+  lost: zniknął z Ceneo
+failing: Od doby nie mogę odczytać cen tych produktów
+recovered: Znowu odczytuję ceny tych produktów

@@ -1,0 +1,42 @@
+name: Sale seeker
+description: Watches the prices of products on Ceneo and tells you about every change
+
+commands.saleseeker: Track the prices of products on Ceneo
+
+title: Sale seeker
+how: Add products from Ceneo and I will check their prices every hour and tell you about every change in the bigger shops
+add: Add a product
+products: My products
+one: Product
+link: Open on Ceneo
+remove: Delete
+
+labels:
+  lowest: Lowest so far
+  checked: Checked
+ask: Write the name of a product or paste its link from Ceneo
+pick_found: Pick the product, or write another name
+pick:
+  text: Pick a product to see its prices.
+  page: Page {page} of {pages}, {total} in total
+previous: Previous
+next: Next
+
+saved: The product has been added
+deleted: The product has been deleted
+gone: This product is no longer on your list
+empty: You have no products yet
+nothing: I have not found such a product on Ceneo, write its name differently or paste a link
+no_offers: None of the bigger shops sells it now, I will tell you when one does
+already: This product is already on your list
+full: You already have {limit} products, delete one to add another
+unreachable: Ceneo does not answer now, try again later
+sure: Do you really want to delete this product?
+
+change:
+  down: was {price}
+  up: was {price}
+  new: new on Ceneo
+  lost: gone from Ceneo
+failing: I have not been able to read the prices of these products for a day
+recovered: I can read the prices of these products again

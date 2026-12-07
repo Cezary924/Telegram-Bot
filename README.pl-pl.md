@@ -71,6 +71,7 @@ Każda funkcja jest modułem - katalogiem, który Bot wczytuje przy starcie. Mod
 - Asystent na lokalnym modelu językowym 🤖 (```/llm```)
 - Przypomnienia 🔔 (```/reminder```)
 - Liczniki 🔢 (```/counter```)
+- Tropiciel obniżek 🏷️ (```/saleseeker```)
 - Dziennik ciała ⚖️ (```/bodytracker```)
 - BMI 🩺 (```/bmi```)
 - Kalkulator kalorii 🔥 (```/calories```)

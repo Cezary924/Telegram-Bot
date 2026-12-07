@@ -71,6 +71,7 @@ Every feature is a module - a directory the Bot loads on start. Feature modules 
 - Assistant on a local language model 🤖 (```/llm```)
 - Reminders 🔔 (```/reminder```)
 - Counters 🔢 (```/counter```)
+- Sale seeker 🏷️ (```/saleseeker```)
 - Body tracker ⚖️ (```/bodytracker```)
 - BMI 🩺 (```/bmi```)
 - Calorie calculator 🔥 (```/calories```)

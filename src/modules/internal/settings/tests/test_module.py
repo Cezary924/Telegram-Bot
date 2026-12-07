@@ -64,8 +64,9 @@ def test_the_notifications_screen_lists_every_source(app, bot):
     open_menu(app)
     press(app, "settings:notifications")
     assert bot.last.text.startswith("<b>⚙️ Settings &gt; 🛎️ Notifications:</b>")
-    assert "With sound: <i>3/3</i>" in bot.last.text
-    assert notification_buttons(bot) == ["🤖 From the Bot 🔊", "📢 Announcements 🔊", "🔔 Reminders 🔊"]
+    assert "With sound: <i>4/4</i>" in bot.last.text
+    assert notification_buttons(bot) == ["🤖 From the Bot 🔊", "📢 Announcements 🔊", "🔔 Reminders 🔊",
+                                         "🏷️ Sale seeker 🔊"]
 
 
 def test_one_source_can_go_silent_in_place(app, bot):
@@ -75,7 +76,7 @@ def test_one_source_can_go_silent_in_place(app, bot):
     press(app, "settings:notifications_toggle:reminder")
     assert bot.last.message_id == screen
     assert "🔔 Reminders 🔕" in notification_buttons(bot)
-    assert "With sound: <i>2/3</i>" in bot.last.text
+    assert "With sound: <i>3/4</i>" in bot.last.text
     assert not app.storage.notifications.is_loud(1, "reminder")
     assert app.storage.notifications.is_loud(1, "admin")
 
@@ -84,10 +85,10 @@ def test_every_source_can_go_silent_at_once(app, bot):
     open_menu(app)
     press(app, "settings:notifications")
     press(app, "settings:notifications_all:0")
-    assert "With sound: <i>0/3</i>" in bot.last.text
+    assert "With sound: <i>0/4</i>" in bot.last.text
     assert not app.storage.settings.has_notifications(1)
     press(app, "settings:notifications_all:1")
-    assert "With sound: <i>3/3</i>" in bot.last.text
+    assert "With sound: <i>4/4</i>" in bot.last.text
 
 
 def test_notifications_can_be_blocked_and_unblocked(app, bot):
