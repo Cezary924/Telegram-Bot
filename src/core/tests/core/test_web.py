@@ -15,6 +15,7 @@ public = "93.184.216.34"
     ("127.0.0.1", False), ("10.1.2.3", False), ("172.16.0.1", False), ("192.168.0.2", False),
     ("169.254.169.254", False), ("100.64.0.1", False), ("0.0.0.0", False), ("224.0.0.1", False), ("::1", False),
     ("fe80::1%en0", False), ("fd00::1", False), ("::ffff:127.0.0.1", False), ("::ffff:192.168.0.2", False),
+    ("fec0::1", False), ("64:ff9b::c0a8:1", False), ("64:ff9b::808:808", True),
     ("not an address", False), ("", False), (public, True), ("2606:4700::1111", True)])
 def test_only_public_addresses_count_as_public(address, is_open):
     assert web.is_public(address) is is_open
@@ -149,6 +150,44 @@ def test_an_odd_request_is_refused(hosts, proxy, sent, status):
     with socket.create_connection(proxy, timeout=5) as link:
         link.sendall(sent)
         assert link.recv(100).startswith(b"HTTP/1.1 " + status)
+
+
+@pytest.mark.parametrize("own, other, is_near", [
+    ("2001:db8:1:2::5", "2001:db8:1:2::9", True), ("2001:db8:1:2::5", "2001:db8:1:3::9", False),
+    ("192.168.0.2", "192.168.0.3", False), ("fe80::1%en0", "fe80::2", True)])
+def test_devices_of_one_network_are_neighbours(own, other, is_near):
+    assert web.is_neighbour(own, other) is is_near
+
+
+def test_a_neighbour_with_a_public_address_is_refused(hosts, port, monkeypatch):
+    monkeypatch.setattr(web, "is_public", lambda _address: True)
+    monkeypatch.setattr(web, "is_neighbour", lambda _own, _other: True)
+    assert ask(address_of(port, "127.0.0.1")).status_code == 403
+    assert Site.asked == []
+
+
+def test_a_family_the_system_does_not_know_is_skipped(hosts, port, monkeypatch):
+    monkeypatch.setattr(web, "is_public", lambda _address: True)
+    monkeypatch.setattr(web, "addresses_of", lambda _host, _port: [
+        (-1, socket.SOCK_STREAM, 6, "", ("::1", port)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", port))])
+    with web.connect("good.example", port) as link:
+        assert link.getpeername() == ("127.0.0.1", port)
+
+
+def test_a_connection_does_not_last_forever(monkeypatch):
+    monkeypatch.setattr(web, "longest_relay", 0.05)
+    client, gate = socket.socketpair()
+    site, other = socket.socketpair()
+    with client, gate, site, other:
+        sending = threading.Thread(target=web.relay, args=(gate, site), daemon=True)
+        sending.start()
+        for _ in range(1000):
+            if not sending.is_alive():
+                break
+            other.sendall(b"more")
+            sending.join(0.001)
+        assert not sending.is_alive()
 
 
 def test_there_is_one_gate():

@@ -1,5 +1,5 @@
 import sqlite3
-from threading import Thread
+from threading import Lock, Thread
 from typing import Callable
 
 import telebot
@@ -26,6 +26,7 @@ class Router:
     def __init__(self, services: Services) -> None:
         self._services = services
         self._tasks: list[tuple[int, Thread]] = []
+        self._tasks_lock = Lock()
         self._has_admin = False
 
     @property
@@ -46,6 +47,10 @@ class Router:
             return
         wanted = self._services.config.telegram_username.strip().lstrip("@")
         wanted_id = self._services.config.telegram_id.strip()
+        if not wanted_id.isdigit() and any(sign.isdigit() for sign in wanted_id):
+            print_error("The telegram_id in config.yaml is not a number, so nobody becomes the first Admin.")
+            self._has_admin = True
+            return
         if not wanted and not wanted_id.isdigit() or self._services.storage.users.get_by_role(Role.ADMIN):
             self._has_admin = True
             return
@@ -155,14 +160,16 @@ class Router:
         self.execute(module, handler, ctx, user, is_typed)
 
     def start_task(self, module: Module, handler, ctx, user: User, is_typed: bool = False) -> None:
-        self._tasks = [(owner, task) for owner, task in self._tasks if task.is_alive()]
-        if sum(owner == user.id for owner, _ in self._tasks) >= task_limit:
+        with self._tasks_lock:
+            self._tasks = [(owner, task) for owner, task in self._tasks if task.is_alive()]
+            is_allowed = sum(owner == user.id for owner, _ in self._tasks) < task_limit
+            if is_allowed:
+                task = Thread(target=self.execute, args=(module, handler, ctx, user, is_typed), daemon=True,
+                              name="task-" + module.name)
+                task.start()
+                self._tasks.append((user.id, task))
+        if not is_allowed:
             self.send_core(user, "too_many_tasks")
-            return
-        task = Thread(target=self.execute, args=(module, handler, ctx, user, is_typed), daemon=True,
-                      name="task-" + module.name)
-        self._tasks.append((user.id, task))
-        task.start()
 
     def wait_for_tasks(self, timeout: float = 5.0) -> None:
         for _, task in list(self._tasks):

@@ -49,6 +49,7 @@ class App:
         self.router = Router(self.services)
         self.scheduler = Scheduler()
         self.logger: Logger | None = None
+        self.backup_failed_for = ""
 
     @property
     def registry(self) -> Registry:
@@ -75,11 +76,12 @@ class App:
             self.services.backups.make()
         except Exception as error:
             wanted = wanted_at(datetime.now()).isoformat()
-            if self.storage.state.get(backup_failed_key) == wanted:
+            if wanted in (self.backup_failed_for, self.storage.state.get(backup_failed_key)):
                 return
-            self.storage.state.set(backup_failed_key, wanted)
+            self.backup_failed_for = wanted
             print_error("Could not make a backup - " + type(error).__name__ + ".", str(error))
             self.notify_admins("backup_failed", type(error).__name__ + ": " + without_secrets(str(error)))
+            self.storage.state.set(backup_failed_key, wanted)
 
     def build_bot(self) -> telebot.TeleBot:
         bot = telebot.TeleBot(self.config.telegram_token, num_threads=self.config.worker_threads,

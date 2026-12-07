@@ -178,7 +178,14 @@ def test_a_token_never_reaches_the_log(capsys):
                     "exceeded with url: /bot" + pretend_token + "/sendMessage?chat_id=1")
     out = printed(capsys)
     assert pretend_token not in out
-    assert "bot<hidden>/sendMessage" in out
+    assert "with url: /bot<hidden>/sendMessage'" in out
+
+
+def test_the_path_of_an_address_never_reaches_the_log(capsys):
+    log.print_error("Could not open a page - ConnectionError.",
+                    "Max retries exceeded with url: /my/path?query=words (Caused by NewConnectionError('refused'))")
+    out = printed(capsys)
+    assert "my/path" not in out and "words" not in out and "Caused by" in out
 
 
 def test_a_bare_token_never_reaches_the_log(capsys):

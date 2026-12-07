@@ -1,7 +1,11 @@
 import json
 import os
 import socket
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import suppress
+from socketserver import StreamRequestHandler, ThreadingTCPServer
 
 import pytest
 from yt_dlp import YoutubeDL
@@ -641,6 +645,53 @@ def test_a_local_address_is_never_reached(tmp_path):
             downloader.download("http://127.0.0.1:" + str(camera.getsockname()[1]) + "/clip.mp4", str(tmp_path), 1000)
         with pytest.raises(TimeoutError):
             camera.accept()
+
+
+class Endless(StreamRequestHandler):
+    def handle(self) -> None:
+        while self.rfile.readline().strip():
+            pass
+        self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\n\r\n")
+        with suppress(OSError):
+            while True:
+                self.wfile.write(b"x" * 10000)
+                time.sleep(0.001)
+
+
+@pytest.fixture
+def endless(monkeypatch) -> Iterator[str]:
+    monkeypatch.setattr("core.web.is_public", lambda _address: True)
+    with ThreadingTCPServer(("127.0.0.1", 0), Endless) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield "http://127.0.0.1:" + str(server.server_address[1]) + "/clip.mp4"
+        server.shutdown()
+
+
+def test_a_file_without_an_end_is_dropped_at_the_limit(endless, tmp_path):
+    assert downloader.download(endless, str(tmp_path), 200000) == []
+
+
+def test_a_download_does_not_last_forever(endless, tmp_path, monkeypatch):
+    monkeypatch.setattr(downloader, "longest_download", -1)
+    with pytest.raises(DownloadError, match="too long"):
+        downloader.download(endless, str(tmp_path), 10 ** 9)
+
+
+@pytest.mark.parametrize("live", [{'is_live': True}, {'live_status': "is_live"}])
+def test_a_live_stream_is_refused(tmp_path, live):
+    with pytest.raises(DownloadError, match="live stream"):
+        downloader.download_one(live, str(tmp_path), 1000, "video", "")
+
+
+def test_the_log_does_not_tell_what_was_downloaded(app, monkeypatch, capsys):
+    def fail(_url, _path, _limit, _kind):
+        raise DownloadError("ERROR: [youtube] dQw4w9WgXcQ: Video unavailable")
+
+    monkeypatch.setattr(downloader, "download", fail)
+    send(app, link1)
+    out = printed(capsys)
+    assert "dQw4w9WgXcQ" not in out and "[youtube] Video unavailable" in out
 
 
 def test_only_two_downloads_run_at_once(app, monkeypatch):

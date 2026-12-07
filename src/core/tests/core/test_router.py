@@ -1,3 +1,4 @@
+import sys
 import threading
 from types import SimpleNamespace
 
@@ -764,6 +765,12 @@ def test_an_id_left_as_in_the_example_is_ignored(named, services):
     assert services.storage.users.get_role(7) == Role.ADMIN
 
 
+def test_a_mistyped_id_does_not_fall_back_to_the_name(named, services, capsys):
+    named("username", "12a4").handle_message(make_message("/command1", user_id=7))
+    assert services.storage.users.get_role(7) == Role.GUEST
+    assert "telegram_id in config.yaml is not a number" in printed(capsys)
+
+
 def test_nobody_is_promoted_when_an_admin_is_already_there(named, services):
     services.storage.users.save(9, "First", "Last", "admin1")
     services.storage.users.set_role(9, Role.ADMIN)
@@ -878,6 +885,27 @@ def test_the_log_names_the_button_without_its_arguments(router, settled, capsys,
     router.handle_callback(make_callback(data))
     out = printed(capsys)
     assert "Callback (" + button + "): user 1." in out and "80kg" not in out
+
+
+def test_tasks_started_at_once_stay_within_the_limit(router, settled, monkeypatch):
+    released, running = threading.Event(), []
+    monkeypatch.setattr("core.router.task_limit", 3)
+    person = router.load_user(not_none(make_message("hi").from_user))
+    known = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        starts = [threading.Thread(target=router.start_task, args=(
+            module1, lambda _ctx: running.append(1) or released.wait(5) and None, SimpleNamespace(user=person), person))
+            for _ in range(30)]
+        for start in starts:
+            start.start()
+        for start in starts:
+            start.join()
+    finally:
+        sys.setswitchinterval(known)
+    released.set()
+    router.wait_for_tasks()
+    assert len(running) == 3
 
 
 def test_too_many_tasks_of_one_person_are_refused(router, bot, services, settled, monkeypatch):

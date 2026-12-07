@@ -49,6 +49,9 @@ python src/bot.py
 > You can also add the ```beta``` argument at the end of the command shown above to use the secondary Telegram
 > token.
 
+> With Docker use ```docker compose up -d --build``` instead. The container runs as the user 1000, so on Linux give it
+> its folders first: ```sudo chown -R 1000:1000 config db log tmp backup```.
+
 2. Enjoy!
 
 ## 💾 Backups
@@ -56,7 +59,8 @@ python src/bot.py
 Every Sunday at 4 in the morning the Bot packs its database, ```config.yaml``` and ```modules.yaml``` into a zip in the
 *backup* folder. It keeps all of the last month and the last one of each of the eleven months before. The Administrator
 can make one at any time in ```/admin```.
-> The ```tokens.yaml``` file is never included, so keep the tokens somewhere else as well.
+> The ```tokens.yaml``` file is never included, so keep the tokens somewhere else as well. Data somebody has deleted
+> stays in the backups made before, until they are removed.
 
 To restore a backup, stop the Bot, unpack the zip and put ```bot.db``` in the *db* folder and the config files in the
 *config* folder.

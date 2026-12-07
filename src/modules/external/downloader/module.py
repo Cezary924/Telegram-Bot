@@ -4,7 +4,9 @@ import re
 import shutil
 import subprocess
 import threading
+import time
 from functools import cache
+from typing import Callable
 from urllib.parse import urlparse
 
 import json
@@ -36,6 +38,7 @@ lowest_bitrate = 32
 fallback_heights = (1080, 720, 480, 360, 240, 144)
 redirects = 5
 downloading = threading.BoundedSemaphore(2)
+longest_download = 10 * 60
 cookies_name = "cookies.txt"
 photo = "photo"
 photo_limit = 10 * 1024 * 1024
@@ -50,8 +53,13 @@ ask = "ask"
 choices = (video, audio, ask)
 format_key = "format"
 link_prefix = "link."
+media_id_pattern = re.compile(r"(\[[\w:.-]+]) \S+: ")
 browser_agent = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                  "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
+
+
+class TooBig(Exception):
+    pass
 
 
 def is_link(text: str) -> bool:
@@ -94,6 +102,18 @@ def clear(path: str) -> None:
             os.remove(full_path)
 
 
+def watch(limit: int) -> Callable[[dict], None]:
+    ends = time.monotonic() + longest_download
+
+    def check(state: dict) -> None:
+        if (state.get('downloaded_bytes') or 0) > limit:
+            raise TooBig
+        if time.monotonic() > ends:
+            raise DownloadError("The download takes too long")
+
+    return check
+
+
 def build_options(path: str, limit: int, kind: str = video, cookies: str = "", is_lookup: bool = False) -> dict:
     options: dict[str, object] = {'quiet': True, 'noprogress': True, 'no_warnings': True, 'noplaylist': True,
                                   'outtmpl': os.path.join(path, name_template),
@@ -101,7 +121,8 @@ def build_options(path: str, limit: int, kind: str = video, cookies: str = "", i
                                   'http_headers': {'User-Agent': browser_agent},
                                   'cookiefile': cookies or os.path.join(path, cookies_name),
                                   'ignore_no_formats_error': is_lookup,
-                                  'max_filesize': limit}
+                                  'max_filesize': limit,
+                                  'progress_hooks': [watch(limit)]}
     if kind == audio:
         options['format'] = audio_format
         options['outtmpl'] = os.path.join(path, sound_template)
@@ -172,7 +193,10 @@ def resolve(options: dict, info: dict, wanted: str) -> dict | None:
 # noinspection PyTypeChecker
 def fetch(options: dict, info: dict) -> None:
     with YoutubeDL(options) as tool:
-        tool.process_ie_result(copy.deepcopy(info), download=True)
+        try:
+            tool.process_ie_result(copy.deepcopy(info), download=True)
+        except TooBig:
+            return
 
 
 def video_formats(options: dict, info: dict, limit: int) -> list[str]:
@@ -278,6 +302,8 @@ def save_pictures(tool: YoutubeDL, urls: list[str], path: str) -> list[str]:
 
 
 def download_one(entry: dict, path: str, limit: int, kind: str, cookies: str) -> str | None:
+    if entry.get('is_live') or entry.get('live_status') == "is_live":
+        raise DownloadError("A live stream has no end")
     options = build_options(path, limit, kind, cookies)
     if kind == audio:
         entry['artist'], entry['track'] = tags(entry)
@@ -337,7 +363,8 @@ def deliver(ctx: Ctx, url: str, kind: str) -> View | None:
             with downloading:
                 pieces = download(url, path, ctx.file_limit, kind)
         except Exception as error:
-            ctx.error("Could not download - " + type(error).__name__ + hint(), str(error))
+            ctx.error("Could not download - " + type(error).__name__ + hint(),
+                      media_id_pattern.sub(r"\1 ", str(error)))
             return View(text=ctx.t("failed"))
         if not pieces:
             return View(text=ctx.t("too_big"))

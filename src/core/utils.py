@@ -5,6 +5,7 @@ from typing import TypeVar
 Value = TypeVar("Value")
 
 link_pattern = re.compile(r"(\w+://)(?:[^\s/'\"@?#]*@)?([^\s/'\"?#]+)[^\s'\"]*")
+path_pattern = re.compile(r"(with url: (?:/bot<hidden>/\w+)?)\S*")
 token_pattern = re.compile(r"\d{6,12}:[A-Za-z0-9_-]{30,}")
 hidden_token = "<hidden>"
 shortest_secret = 8
@@ -22,7 +23,7 @@ def without_secrets(text: str) -> str:
 
 
 def without_addresses(text: str) -> str:
-    return link_pattern.sub(r"\1\2", text)
+    return path_pattern.sub(r"\1", link_pattern.sub(r"\1\2", text))
 
 
 def not_none(value: Value | None, message: str = "expected a value, got none") -> Value:

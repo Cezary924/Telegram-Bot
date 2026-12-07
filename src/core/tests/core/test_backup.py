@@ -1,4 +1,5 @@
 import os
+import sqlite3
 from datetime import datetime, timedelta
 from zipfile import ZipFile
 
@@ -52,6 +53,27 @@ def test_a_backup_holds_the_database_and_the_configs_without_the_tokens(backups,
     assert copy.module_state.get(12, "module1", "key1") == "private words"
     copy.close()
     assert backups.names() == [name] and os.listdir(places / "temp" / "backup") == []
+
+
+def test_a_failed_backup_leaves_nothing_behind(backups, places, monkeypatch):
+    def refuse(_archive, _path, _name):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(backup.ZipFile, "write", refuse)
+    with pytest.raises(OSError):
+        backups.make()
+    assert os.listdir(places / "backup") == [] and os.listdir(places / "temp" / "backup") == []
+
+
+def test_a_damaged_copy_is_not_kept(backups, places, monkeypatch):
+    def spoil(path: str) -> None:
+        with open(path, "wb") as handle:
+            handle.write(b"not a database" * 100)
+
+    monkeypatch.setattr(backups._database, "copy_to", spoil)
+    with pytest.raises(sqlite3.DatabaseError):
+        backups.make()
+    assert backups.names() == []
 
 
 def test_the_backups_of_the_beta_are_kept_apart(backups, stored):

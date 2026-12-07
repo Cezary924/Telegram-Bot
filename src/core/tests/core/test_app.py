@@ -90,6 +90,20 @@ def test_a_failing_backup_is_told_once(app, bot, monkeypatch, capsys):
     assert printed(capsys).count("Could not make a backup - OSError.") == 1
 
 
+def test_a_failing_backup_is_told_once_also_when_nothing_can_be_stored(app, bot, monkeypatch):
+    def refuse(*_arguments):
+        raise OSError("No space left on device")
+
+    app.storage.users.save(1, "First", "Last", "username")
+    app.storage.users.set_role(1, Role.ADMIN)
+    monkeypatch.setattr("core.backup.Backups.make", refuse)
+    monkeypatch.setattr("core.db.bot_state.BotState.set", refuse)
+    with pytest.raises(OSError):
+        app.back_up()
+    app.back_up()
+    assert len(bot.texts()) == 1
+
+
 def test_the_beta_makes_no_backups_on_its_own(app):
     beta = App(is_beta=True)
     beta.load_modules()

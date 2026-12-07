@@ -49,6 +49,9 @@ python src/bot.py
 > Możesz również dodać argument wywołania ```beta``` na końcu powyższej komendy, aby skorzystać z drugiego Telegram
 > tokenu.
 
+> Z Dockerem użyj zamiast tego ```docker compose up -d --build```. Kontener działa jako użytkownik 1000, więc na Linuksie
+> najpierw oddaj mu jego foldery: ```sudo chown -R 1000:1000 config db log tmp backup```.
+
 2. Gotowe!
 
 ## 💾 Kopie zapasowe
@@ -56,7 +59,8 @@ python src/bot.py
 W każdą niedzielę o 4 rano Bot pakuje bazę danych, ```config.yaml``` i ```modules.yaml``` do zipa w folderze *backup*.
 Trzyma wszystkie kopie z ostatniego miesiąca i po ostatniej z każdego z jedenastu wcześniejszych. Administrator może
 zrobić kopię w dowolnej chwili w ```/admin```.
-> Plik ```tokens.yaml``` nigdy nie trafia do kopii, więc tokeny trzymaj też gdzie indziej.
+> Plik ```tokens.yaml``` nigdy nie trafia do kopii, więc tokeny trzymaj też gdzie indziej. Dane, które ktoś usunął,
+> zostają we wcześniejszych kopiach, dopóki te nie znikną.
 
 Aby przywrócić kopię, zatrzymaj Bota, rozpakuj zip i przenieś ```bot.db``` do folderu *db*, a pliki konfiguracji do
 folderu *config*.

@@ -2,12 +2,15 @@ import ipaddress
 import select
 import socket
 import threading
+import time
 from socketserver import StreamRequestHandler, ThreadingTCPServer
 from urllib.parse import urlsplit
 
 schemes = ("http", "https")
 connect_timeout = 10
 idle_timeout = 60
+longest_relay = 30 * 60
+nat64 = ipaddress.ip_network("64:ff9b::/96")
 head_limit = 64 * 1024
 chunk_size = 64 * 1024
 dropped_headers = ("connection", "proxy-connection", "proxy-authorization")
@@ -26,7 +29,15 @@ def is_public(address: str) -> bool:
         return False
     if isinstance(found, ipaddress.IPv6Address) and found.ipv4_mapped is not None:
         return is_public(str(found.ipv4_mapped))
-    return found.is_global and not found.is_multicast
+    if found in nat64:
+        return is_public(str(ipaddress.IPv4Address(int(found) & 0xffffffff)))
+    is_local = isinstance(found, ipaddress.IPv6Address) and found.is_site_local
+    return found.is_global and not found.is_multicast and not is_local
+
+
+def is_neighbour(own: str, other: str) -> bool:
+    here, there = (ipaddress.ip_address(address.split("%")[0]) for address in (own, other))
+    return here.version == there.version == 6 and int(here) >> 64 == int(there) >> 64
 
 
 def addresses_of(host: str, port: int) -> list[tuple]:
@@ -57,13 +68,20 @@ def check_address(url: str) -> None:
 
 def connect(host: str, port: int) -> socket.socket:
     for family, kind, protocol, _, address in addresses_of(host, port):
-        link = socket.socket(family, kind, protocol)
+        try:
+            link = socket.socket(family, kind, protocol)
+        except OSError:
+            continue
         link.settimeout(connect_timeout)
         try:
             link.connect(address)
+            is_close = is_neighbour(str(link.getsockname()[0]), str(address[0]))
         except OSError:
             link.close()
             continue
+        if is_close:
+            link.close()
+            raise Blocked("private")
         link.settimeout(idle_timeout)
         return link
     raise Blocked("unreachable")
@@ -71,7 +89,8 @@ def connect(host: str, port: int) -> socket.socket:
 
 def relay(client: socket.socket, site: socket.socket) -> None:
     others = {client: site, site: client}
-    while True:
+    ends = time.monotonic() + longest_relay
+    while time.monotonic() < ends:
         ready, _, _ = select.select([client, site], [], [], idle_timeout)
         if not ready:
             return

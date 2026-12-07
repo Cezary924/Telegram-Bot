@@ -70,10 +70,14 @@ def workspace():
 
 def pack(folder: str, path: str) -> None:
     names: list[str] = os.listdir(folder)
-    with ZipFile(path + ".part", "w", ZIP_DEFLATED) as archive:
-        for name in sorted(names):
-            archive.write(os.path.join(folder, name), name)
-    os.replace(path + ".part", path)
+    try:
+        with ZipFile(path + ".part", "w", ZIP_DEFLATED) as archive:
+            for name in sorted(names):
+                archive.write(os.path.join(folder, name), name)
+        os.replace(path + ".part", path)
+    finally:
+        if os.path.exists(path + ".part"):
+            os.remove(path + ".part")
 
 
 class Backups:
