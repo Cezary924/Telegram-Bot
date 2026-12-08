@@ -9,9 +9,10 @@ import requests
 from bs4 import BeautifulSoup, Tag
 
 from core.api import Button, Ctx, JobCtx, Module, View, bold, escape, italic, labelled
+from core.chart import canvas, date_axis, palette, picture
 
 module = Module(name="saleseeker", place=37, is_guarded=True, notifications="name", tokens=["firecrawl_key"],
-                icons={'name': "🏷️", 'add': "➕", 'products': "📜", 'link': "🔗", 'remove': "🗑️",
+                icons={'name': "🏷️", 'add': "➕", 'products': "📜", 'chart': "📈", 'link': "🔗", 'remove': "🗑️",
                        'previous': "⬅️", 'next': "➡️"},
                 endings={'how': "😊", 'saved': "✅", 'deleted': "✅", 'empty': "🤷", 'nothing': "🤷", 'no_offers': "🤷",
                          'gone': "💔", 'unreachable': "💔", 'failing': "💔", 'recovered': "✅"})
@@ -27,6 +28,7 @@ pause = 3.0
 product_limit = 20
 page_size = 8
 name_size = 100
+title_size = 60
 message_size = 3500
 shown_shops = 40
 query_size = 150
@@ -47,6 +49,7 @@ big_shops = {'al.to': "al.to", 'allegro.pl': "Allegro", 'amazon.pl': "Amazon", '
              'obi.pl': "OBI", 'oleole.pl': "OleOle!", 'rossmann.pl': "Rossmann", 'sferis.pl': "Sferis",
              'smyk.com': "Smyk", 'superpharm.pl': "Super-Pharm", 'x-kom.pl': "x-kom", 'zalando.pl': "Zalando",
              'zooplus.pl': "zooplus"}
+line_colors = [palette[name] for name in ("blue", "orange", "green", "yellow", "red")]
 browser = {'User-Agent': "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                          "Chrome/139.0.0.0 Safari/537.36",
            'Accept': "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5", 'Accept-Language': "pl-PL,pl;q=0.9,en;q=0.8"}
@@ -83,6 +86,21 @@ class Change:
     shop: str
     price: int = 0
     before: int = 0
+
+
+@dataclass(frozen=True)
+class Low:
+    moment: str
+    shop: str
+    price: int | None
+
+
+@dataclass(frozen=True)
+class Step:
+    start: datetime
+    end: datetime
+    shop: str
+    price: int
 
 
 @dataclass
@@ -494,7 +512,8 @@ def one(ctx: Ctx) -> View:
     if row is None:
         return gone(ctx)
     return View(text=details(ctx, row),
-                buttons=[Button(ctx.t("link"), url=product_url + str(product)),
+                buttons=[Button(ctx.t("chart"), "chart", product),
+                         Button(ctx.t("link"), url=product_url + str(product)),
                          Button(ctx.t("remove"), "remove", product)],
                 argument=str(product))
 
@@ -527,6 +546,85 @@ def confirm_remove(ctx: Ctx) -> View:
 def gone(ctx: Ctx) -> View:
     ctx.close_screen()
     return View(text=ctx.t("gone"))
+
+
+# ----- the chart -----
+
+def lowest_over_time(ctx: Ctx, product: int) -> list[Low]:
+    prices: dict[str, int] = {}
+    lows: dict[str, Low] = {}
+    leader = ""
+    for row in ctx.db.query_all("SELECT shop, price, changed_at FROM " + table(ctx, "prices") +
+                                " WHERE product_id = ? ORDER BY id;", (product,)):
+        prices.pop(row['shop'], None)
+        if row['price'] is not None:
+            prices[row['shop']] = row['price']
+        lows[row['changed_at']] = Low(row['changed_at'], "", None)
+        if prices:
+            lowest = min(prices.values())
+            leader = leader if prices.get(leader) == lowest else min(shop for shop in prices if prices[shop] == lowest)
+            lows[row['changed_at']] = Low(row['changed_at'], leader, lowest)
+    found: list[Low] = []
+    for low in lows.values():
+        if not found or (found[-1].shop, found[-1].price) != (low.shop, low.price):
+            found.append(low)
+    return found
+
+
+def colors_of(steps: list[Step]) -> dict[str, str]:
+    lasting: dict[str, timedelta] = {}
+    for step in steps:
+        lasting[step.shop] = lasting.get(step.shop, timedelta()) + (step.end - step.start)
+    return dict(zip(sorted(lasting, key=lambda shop: lasting[shop], reverse=True), line_colors))
+
+
+def steps_of(lows: list[Low], end: str) -> list[Step]:
+    ends = [low.moment for low in lows[1:]] + [end]
+    return [Step(datetime.fromisoformat(low.moment), datetime.fromisoformat(until), shop_name(low.shop),
+                 low.price) for low, until in zip(lows, ends) if low.price is not None]
+
+
+def draw(steps: list[Step], title: str, others: str) -> bytes:
+    figure, axes = canvas(title, "zł")
+    for step, following in zip(steps, steps[1:]):
+        if step.end == following.start:
+            axes.plot([step.end, step.end], [step.price / 100, following.price / 100], color=palette['axis'],
+                      linewidth=1)
+    colors = colors_of(steps)
+    labels = list(colors) + ([others] if any(step.shop not in colors for step in steps) else [])
+    for name in labels:
+        color = colors.get(name, palette['muted'])
+        axes.plot([], [], color=color, linewidth=2, marker="o", markersize=5, label=name)
+        for step in steps:
+            if step.shop == name or name == others and step.shop not in colors:
+                axes.plot([step.start, step.end], [step.price / 100] * 2, color=color, linewidth=2, marker="o",
+                          markersize=5, markevery=[0])
+    axes.legend(frameon=False, loc="upper left", bbox_to_anchor=(1, 1), labelcolor=palette['ink'], fontsize=8)
+    date_axis(axes)
+    return picture(figure)
+
+
+@module.callback("chart", is_background=True)
+def open_chart(ctx: Ctx) -> View:
+    return chart(ctx)
+
+
+@module.view("chart", parent="one", title="chart")
+def chart(ctx: Ctx) -> View:
+    product = wanted_number(ctx)
+    row = watched_one(ctx, product)
+    if row is None:
+        return gone(ctx)
+    lows = lowest_over_time(ctx, product)
+    if not lows:
+        return View(text=ctx.t("no_offers"), argument=str(product))
+    steps = steps_of(lows, row['checked_at'])
+    ctx.log("Price chart shown")
+    lines: list[str] = [ctx.t("chart_text")]
+    lines += [escape(shown(step.start.isoformat()) + " - " + price_text(step.price) + " (" + step.shop + ")")
+              for step in steps]
+    return View(text="\n".join(lines),
+                photo=draw(steps, shortened(row['name'], title_size), ctx.t("other_shops")), argument=str(product))
 
 
 # ----- checking -----

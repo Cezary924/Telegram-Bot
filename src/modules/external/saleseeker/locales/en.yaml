@@ -8,6 +8,7 @@ how: Add products from Ceneo and I will check their prices every hour and tell y
 add: Add a product
 products: My products
 one: Product
+chart: Chart
 link: Open on Ceneo
 remove: Delete
 
@@ -21,6 +22,8 @@ pick:
   page: Page {page} of {pages}, {total} in total
 previous: Previous
 next: Next
+chart_text: The lowest price over time and the shop that had it
+other_shops: Other shops
 
 saved: The product has been added
 deleted: The product has been deleted

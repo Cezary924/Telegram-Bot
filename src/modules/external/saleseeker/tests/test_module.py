@@ -349,7 +349,7 @@ def test_a_product_shows_its_prices_from_the_cheapest(app, bot, ceneo):
     click(app, bot, "one:" + str(product_1))
     assert bot.last.text.index("Empik") < bot.last.text.index("x-kom")
     assert "Lowest so far: <i>1069.99 zł (" in bot.last.text
-    assert buttons(bot)[:2] == ["🔗 Open on Ceneo", "🗑️ Delete"]
+    assert buttons(bot)[:3] == ["📈 Chart", "🔗 Open on Ceneo", "🗑️ Delete"]
 
 
 def test_the_list_is_paged(app, bot, ceneo, monkeypatch):
@@ -390,7 +390,7 @@ def test_a_product_of_a_deleted_person_is_forgotten(app, bot, ceneo):
     assert len(ceneo.asked) == 1
 
 
-@pytest.mark.parametrize("action", ["one", "remove", "remove_confirmed"])
+@pytest.mark.parametrize("action", ["one", "remove", "remove_confirmed", "chart"])
 def test_a_product_of_somebody_else_is_out_of_reach(app, bot, ceneo, action):
     follow(app, bot)
     click(app, bot, action + ":" + str(product_1), user_id=2)
@@ -529,3 +529,37 @@ def test_long_news_are_split(app, bot, ceneo, monkeypatch):
     ceneo.pages[product_1] = page(offer("x-kom.pl", "999,00"), offer("empik.com", "1 069,99"))
     ceneo.pages[product_2] = page(offer("x-kom.pl", "1 198,00"), name=name_2)
     assert len(news(app, bot)) == 2
+
+
+# ----- the chart -----
+
+def test_the_chart_follows_the_lowest_price_and_its_shop(app, bot, ceneo):
+    moments = iter("2099-12-12T1" + str(hour) + ":00:00" for hour in range(10))
+    follow(app, bot)
+    ctx = context(app)
+    both = [offer("x-kom.pl", "900,00"), offer("empik.com", "900,00")]
+    for offers in ([offer("x-kom.pl", "900,00")], both, [offer("x-kom.pl", "950,00"), both[1]], [], []):
+        tracker.store(ctx, product_1, tracker.page_of(page(*offers)), next(moments))
+    assert [(low.price, low.shop) for low in tracker.lowest_over_time(ctx, product_1)] == [
+        (106999, "empik.com"), (90000, "x-kom.pl"), (90000, "empik.com"), (None, "")]
+    click(app, bot, "chart:" + str(product_1))
+    assert not_none(bot.last.photo).startswith(b"\x89PNG")
+    assert "The lowest price over time and the shop that had it" in bot.last.text
+    assert "2099-12-12 10:00 - 900 zł (x-kom)\n2099-12-12 12:00 - 900 zł (Empik)" in bot.last.text
+
+
+def test_the_shops_that_were_the_cheapest_for_longest_get_the_colors():
+    lows = [tracker.Low("2026-12-%02dT10:00:00" % day, "shop" + str(day), day * 100) for day in range(1, 8)]
+    lows.append(tracker.Low("2026-12-08T10:00:00", "shop7", 100))
+    colors = tracker.colors_of(tracker.steps_of(lows, "2026-12-20T10:00:00"))
+    assert len(colors) == len(tracker.line_colors) == len(set(colors.values()))
+    assert colors["shop7"] == tracker.line_colors[0]
+    assert "shop6" not in colors
+
+
+def test_a_chart_without_prices_says_so(app, bot, ceneo):
+    ceneo.pages[product_1] = page()
+    follow(app, bot)
+    click(app, bot, "chart:" + str(product_1))
+    assert "None of the bigger shops sells it now" in bot.last.text
+    assert bot.last.photo is None

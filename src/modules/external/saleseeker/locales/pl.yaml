@@ -8,6 +8,7 @@ how: Dodawaj produkty z Ceneo, a co godzinę sprawdzę ich ceny i dam Ci znać o
 add: Dodaj produkt
 products: Moje produkty
 one: Produkt
+chart: Wykres
 link: Otwórz na Ceneo
 remove: Usuń
 
@@ -21,6 +22,8 @@ pick:
   page: Strona {page} z {pages}, łącznie {total}
 previous: Poprzednia
 next: Następna
+chart_text: Najniższa cena w czasie i sklep, który ją miał
+other_shops: Inne sklepy
 
 saved: Produkt został dodany
 deleted: Produkt został usunięty
