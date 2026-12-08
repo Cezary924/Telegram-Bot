@@ -563,3 +563,40 @@ def test_a_chart_without_prices_says_so(app, bot, ceneo):
     click(app, bot, "chart:" + str(product_1))
     assert "None of the bigger shops sells it now" in bot.last.text
     assert bot.last.photo is None
+
+
+# ----- the assistant -----
+
+def test_the_assistant_finds_adds_lists_and_deletes(app, ceneo):
+    ctx = context(app)
+    assert tracker.act_find(ctx, "product").result == [{'product_id': product_1, 'name': name_1},
+                                                       {'product_id': product_2, 'name': name_2}]
+    assert tracker.act_find(ctx, "https://www.ceneo.pl/12345678").result == [{'product_id': product_1, 'name': name_1}]
+    outcome = tracker.act_add(ctx, product_1)
+    assert outcome.status == "asking" and name_1 in str(outcome.result)
+    assert rows(app, "watchers") == []
+    assert "The product has been added" in not_none(outcome.then)()
+    listed = tracker.act_list(ctx).result
+    assert isinstance(listed, list)
+    assert listed[0]['prices_pln'] == {'Empik': 1069.99, 'x-kom': 1099.0}
+    assert listed[0]['lowest_so_far_pln'] == 1069.99
+    assert tracker.act_add(ctx, product_1).status == "refused"
+    assert tracker.act_delete(context(app, 2), product_1).status == "refused"
+    assert "deleted" in not_none(tracker.act_delete(ctx, product_1).then)()
+    assert rows(app, "products") == []
+
+
+def test_the_assistant_hears_why_not(app, ceneo, monkeypatch):
+    ctx = context(app)
+    assert "no such product" in str(tracker.act_add(ctx, 999).result)
+    ceneo.is_down = True
+    assert "does not answer" in str(tracker.act_add(ctx, product_1).result)
+    assert "does not answer" in str(tracker.act_find(ctx, "product").result)
+    monkeypatch.setattr(tracker, "product_limit", 0)
+    assert "You already have 0 products" in str(tracker.act_add(ctx, product_1).result)
+
+
+def test_the_assistant_knows_the_tracked_products(app, bot, ceneo):
+    assert tracker.summary(context(app)) == ""
+    follow(app, bot)
+    assert tracker.summary(context(app)) == "Tracked products:\n1069.99 zł - " + name_1

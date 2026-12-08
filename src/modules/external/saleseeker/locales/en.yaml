@@ -43,3 +43,15 @@ change:
   lost: gone from Ceneo
 failing: I have not been able to read the prices of these products for a day
 recovered: I can read the prices of these products again
+
+add_sure: Do you want me to track the prices of this product?
+missing: There is no such product - look it up again or check the list
+watching: Tracked products
+actions:
+  find: Looks up products on Ceneo by name or by a link and gives their numbers, needed before adding one
+  add: Starts tracking the prices of a product for the user, who confirms it with a button
+  list: Lists the products the user tracks with the current prices in the shops and the lowest price so far
+  delete: Stops tracking a product for the user, who confirms it with a button
+parameters:
+  product: The name of the product, as exact as possible, or its link from Ceneo
+  product_id: The number of the product, from looking it up or from the list

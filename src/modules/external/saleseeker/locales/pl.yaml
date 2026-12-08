@@ -43,3 +43,15 @@ change:
   lost: zniknął z Ceneo
 failing: Od doby nie mogę odczytać cen tych produktów
 recovered: Znowu odczytuję ceny tych produktów
+
+add_sure: Czy mam śledzić ceny tego produktu?
+missing: Nie ma takiego produktu - wyszukaj go jeszcze raz albo sprawdź listę
+watching: Śledzone produkty
+actions:
+  find: Wyszukuje produkty na Ceneo po nazwie albo linku i podaje ich numery, potrzebne przed dodaniem
+  add: Zaczyna śledzić ceny produktu dla użytkownika, który potwierdza to przyciskiem
+  list: Wypisuje produkty śledzone przez użytkownika z obecnymi cenami w sklepach i najniższą ceną dotąd
+  delete: Przestaje śledzić produkt użytkownika, który potwierdza to przyciskiem
+parameters:
+  product: Nazwa produktu, jak najdokładniejsza, albo jego link z Ceneo
+  product_id: Numer produktu z wyszukiwania albo z listy

@@ -4,11 +4,12 @@ import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 
 import requests
 from bs4 import BeautifulSoup, Tag
 
-from core.api import Button, Ctx, JobCtx, Module, View, bold, escape, italic, labelled
+from core.api import Button, Ctx, JobCtx, Module, Outcome, View, bold, escape, italic, labelled
 from core.chart import canvas, date_axis, palette, picture
 
 module = Module(name="saleseeker", place=37, is_guarded=True, notifications="name", tokens=["firecrawl_key"],
@@ -30,6 +31,7 @@ page_size = 8
 name_size = 100
 title_size = 60
 message_size = 3500
+context_limit = 4
 shown_shops = 40
 query_size = 150
 timeouts = (5, 20)
@@ -625,6 +627,70 @@ def chart(ctx: Ctx) -> View:
               for step in steps]
     return View(text="\n".join(lines),
                 photo=draw(steps, shortened(row['name'], title_size), ctx.t("other_shops")), argument=str(product))
+
+
+# ----- assistant -----
+
+def prices_text(ctx: Ctx, row) -> dict:
+    lowest = lowest_of(ctx, row['id'])
+    return {'product_id': row['id'], 'name': row['name'], 'checked_at': shown(row['checked_at']),
+            'prices_pln': {shop_name(offer['shop']): offer['price'] / 100 for offer in offers_of(ctx, row['id'])},
+            'lowest_so_far_pln': lowest['price'] / 100 if lowest is not None else None}
+
+
+@module.action("find", parameters={'product': str})
+def act_find(ctx: Ctx, product: str) -> Outcome:
+    results, problem = looked_up(ctx, product)
+    if problem:
+        return Outcome.refused(problem)
+    return Outcome.done([{'product_id': number, 'name': name} for number, name in results])
+
+
+@module.action("add", parameters={'product_id': int}, is_confirmed=True)
+def act_add(ctx: Ctx, product_id: int) -> Outcome:
+    if watched_one(ctx, product_id) is not None:
+        return Outcome.refused(ctx.t("already"))
+    if is_full(ctx):
+        return Outcome.refused(ctx.t("full", limit=product_limit))
+    try:
+        name = named(ctx, product_id)
+    except Missing:
+        return Outcome.refused(ctx.t("missing"))
+    except (requests.RequestException, ValueError) as error:
+        return Outcome.refused(unreachable(ctx, error))
+    return Outcome.ask(ctx.t("add_sure") + "\n" + bold(name), partial(added, ctx, product_id))
+
+
+def added(ctx: Ctx, product: int) -> str:
+    try:
+        watch(ctx, product)
+    except (Missing, requests.RequestException, ValueError) as error:
+        return unreachable(ctx, error)
+    return saved_text(ctx, product)
+
+
+@module.action("list")
+def act_list(ctx: Ctx) -> Outcome:
+    return Outcome.done([prices_text(ctx, row) for row in watched(ctx)])
+
+
+@module.action("delete", parameters={'product_id': int}, is_confirmed=True)
+def act_delete(ctx: Ctx, product_id: int) -> Outcome:
+    row = watched_one(ctx, product_id)
+    if row is None:
+        return Outcome.refused(ctx.t("missing"))
+    return Outcome.ask(ctx.t("sure") + "\n" + bold(row['name']), partial(deleted, ctx, product_id))
+
+
+def deleted(ctx: Ctx, product: int) -> str:
+    unwatch(ctx, product)
+    return ctx.t("deleted")
+
+
+@module.context()
+def summary(ctx: Ctx) -> str:
+    rows = watched(ctx)[:context_limit]
+    return ctx.t("watching") + ":\n" + "\n".join(label(ctx, row) for row in rows) if rows else ""
 
 
 # ----- checking -----
