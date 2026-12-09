@@ -1,7 +1,9 @@
+import threading
 from datetime import datetime, timedelta
 
 import pytest
 import requests
+from matplotlib.figure import Figure
 
 from core.api import Ctx, JobCtx, Role, User
 from core.testing import make_callback, make_message, not_none, printed
@@ -360,6 +362,50 @@ def test_products_added_at_once_stay_within_the_limit(app, ceneo, monkeypatch):
     assert [row['id'] for row in rows(app, "products")] == [product_1]
 
 
+def test_the_limit_holds_when_two_products_are_added_in_the_same_moment(app, bot, ceneo, monkeypatch):
+    monkeypatch.setattr(tracker, "product_limit", 1)
+    both = threading.Barrier(2)
+    read = tracker.read_page
+
+    def together(wanted: int):
+        found = read(wanted)
+        both.wait(5)
+        return found
+
+    monkeypatch.setattr(tracker, "read_page", together)
+    for product in (product_1, product_2):
+        app.router.handle_callback(make_callback("saleseeker:take:" + str(product)))
+    app.router.wait_for_tasks()
+    assert len(rows(app, "watchers")) == len(rows(app, "products")) == 1
+    assert any("You already have 1 products" in message.text for message in bot.shown)
+
+
+def test_a_check_does_not_forget_a_product_being_added(app, bot, ceneo, monkeypatch):
+    store, checks = tracker.store, []
+
+    def slow(*arguments):
+        if not checks:
+            checks.append(threading.Thread(target=check, args=(app,)))
+            checks[0].start()
+            checks[0].join(0.2)
+        return store(*arguments)
+
+    with monkeypatch.context() as slowly:
+        slowly.setattr(tracker, "store", slow)
+        follow(app, bot)
+    checks[0].join()
+    assert "The product has been added" in bot.last.text and len(rows(app, "watchers")) == 1
+
+
+def test_a_product_not_read_for_long_is_read_when_added(app, bot, ceneo):
+    follow(app, bot, user_id=2)
+    app.storage.access.allow(2, "saleseeker", False)
+    app.storage.database.execute("UPDATE module_saleseeker_products SET checked_at = '2026-01-01T10:00:00';")
+    ceneo.pages[product_1] = page(offer("x-kom.pl", "500,00"))
+    follow(app, bot)
+    assert "500 zł" in bot.last.text and rows(app, "products")[0]['checked_at'] > "2026-01-02"
+
+
 def test_two_people_share_one_product(app, bot, ceneo):
     follow(app, bot)
     follow(app, bot, user_id=2)
@@ -473,6 +519,55 @@ def test_news_that_did_not_arrive_come_with_the_next_check(app, bot, ceneo, monk
         assert news(app, bot) == []
     assert "⬇️ x-kom: <i>999 zł</i> (was 1099 zł)" in news(app, bot)[0]
     assert news(app, bot) == [] and rows(app, "news") == []
+
+
+def test_news_are_not_lost_when_a_check_breaks_off(app, bot, ceneo, monkeypatch):
+    follow(app, bot)
+    ceneo.pages[product_1] = page(offer("x-kom.pl", "999,00"), offer("empik.com", "1 069,99"))
+
+    def broken(*_):
+        raise RuntimeError("stopped")
+
+    with monkeypatch.context() as stopped:
+        stopped.setattr(tracker, "keep", broken)
+        with pytest.raises(RuntimeError):
+            check(app)
+    assert "⬇️ x-kom: <i>999 zł</i> (was 1099 zł)" in news(app, bot)[0]
+
+
+def test_news_arrive_in_the_order_they_came(app, bot, ceneo, monkeypatch):
+    follow(app, bot)
+    follow(app, bot, product_2, user_id=2)
+    ceneo.pages[product_2] = page(offer("x-kom.pl", "1 198,00"), name=name_2)
+    send_now, tries = JobCtx.send, []
+
+    def second_time(self, user_id, view):
+        tries.append(user_id)
+        return tries.count(1) > 2 and send_now(self, user_id, view) if user_id == 1 else send_now(self, user_id, view)
+
+    monkeypatch.setattr(JobCtx, "send", second_time)
+    bot.clear()
+    for price in ("999,00", "1 500,00", "1 500,00"):
+        ceneo.pages[product_1] = page(offer("x-kom.pl", price), offer("empik.com", "1 069,99"))
+        check(app)
+    assert tries == [1, 2, 1, 1, 1]
+    told = [message.text for message in bot.sent if message.chat_id == 1]
+    assert "999 zł" in told[0] and "1500 zł" in told[1] and len(told) == 2
+
+
+def test_a_page_read_before_the_product_was_added_again_is_passed_over(app, bot, ceneo, monkeypatch):
+    follow(app, bot)
+    late = (datetime.now() + timedelta(minutes=1)).isoformat(timespec="seconds")
+    read = tracker.read_page
+
+    def slow(product: int):
+        found = read(product)
+        app.storage.database.execute("UPDATE module_saleseeker_products SET checked_at = ?;", (late,))
+        return found
+
+    monkeypatch.setattr(tracker, "read_page", slow)
+    ceneo.pages[product_1] = page(offer("x-kom.pl", "500,00"))
+    assert news(app, bot) == [] and rows(app, "products")[0]['checked_at'] == late
 
 
 def test_news_that_cannot_arrive_are_dropped_after_a_day(app, bot, ceneo, monkeypatch):
@@ -589,6 +684,26 @@ def test_a_refusing_ceneo_is_left_alone(app, bot, ceneo, monkeypatch):
     assert all(row['failed_since'] for row in rows(app, "products"))
 
 
+def test_products_that_failed_before_get_their_turn(app, bot, ceneo, monkeypatch):
+    for product in range(1, 9):
+        ceneo.pages[product] = page(offer("x-kom.pl", "10,00"), name="Product " + str(product))
+        follow(app, bot, product)
+    answer, seen = ceneo.get, set()
+
+    def only_some(url: str) -> Answer:
+        found = answer(url)
+        if len(ceneo.asked) > 4:
+            return Answer(status=429)
+        seen.add(url)
+        return found
+
+    monkeypatch.setattr(tracker, "http_get", only_some)
+    for _ in range(60):
+        ceneo.asked.clear()
+        check(app)
+    assert len(seen) == 8
+
+
 def test_a_vanished_product_does_not_stop_the_others(app, bot, ceneo):
     for product in range(1, 6):
         ceneo.pages[product] = page(offer("x-kom.pl", "10,00"), name="Product " + str(product))
@@ -662,6 +777,14 @@ def test_the_shops_that_were_the_cheapest_for_longest_get_the_colors():
     assert len(colors) == len(tracker.line_colors) == len(set(colors.values()))
     assert colors["shop7"] == tracker.line_colors[0]
     assert "shop6" not in colors
+
+
+def test_a_chart_of_one_moment_has_room_around_it(monkeypatch):
+    seen = []
+    monkeypatch.setattr(Figure, "savefig", lambda figure, *_, **__: seen.append(figure.axes[0].get_xlim()))
+    moment = datetime(2026, 12, 9, 12)
+    tracker.draw([tracker.Step(moment, moment, "x-kom.pl", 109900)], "Product 1", "Other")
+    assert 1 / 24 < seen[0][1] - seen[0][0] < 1 / 4
 
 
 def test_a_chart_without_prices_says_so(app, bot, ceneo):

@@ -1,5 +1,6 @@
 import json
 import re
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field
@@ -22,6 +23,7 @@ mark = "🏷️ "
 marks = {'down': "⬇️ ", 'up': "⬆️ ", 'new': "🆕 ", 'lost': "💔 "}
 interval = 60 * 60
 recent = timedelta(minutes=30)
+outdated = timedelta(hours=3)
 single_margin = timedelta(hours=1)
 failing_after = timedelta(hours=24)
 news_kept = timedelta(hours=24)
@@ -367,20 +369,27 @@ def is_full(ctx: Ctx) -> bool:
     return len(watched(ctx)) >= product_limit
 
 
+def is_outdated(row: sqlite3.Row) -> bool:
+    return row['failed_since'] is None and datetime.fromisoformat(row['checked_at']) < datetime.now() - outdated
+
+
 def watch(ctx: Ctx, product: int) -> None:
-    page = read_page(product) if product_of(ctx, product) is None else None
-    with changing:
+    row = product_of(ctx, product)
+    page = read_page(product) if row is None or is_outdated(row) else None
+    with changing, ctx.db.together():
         if is_full(ctx):
             raise Full
-        if product_of(ctx, product) is None:
+        row, now = product_of(ctx, product), now_moment()
+        if row is not None and page is not None and is_outdated(row):
+            store(ctx, product, page, now)
+        if row is None:
             if page is None:
                 raise ValueError("the product has just been forgotten")
-            now = now_moment()
             ctx.db.execute("INSERT INTO " + table(ctx, "products") + " (id, name, checked_at) VALUES (?, ?, ?);",
                            (product, page.name, now))
             store(ctx, product, page, now)
         ctx.db.execute("INSERT OR IGNORE INTO " + table(ctx, "watchers") + " (user_id, product_id, added_at) "
-                       "VALUES (?, ?, ?);", (ctx.user.id, product, now_moment()))
+                       "VALUES (?, ?, ?);", (ctx.user.id, product, now))
     ctx.log("Product added")
 
 
@@ -726,7 +735,7 @@ def check_prices(ctx: JobCtx) -> None:
     now = datetime.now()
     pages = read_due(ctx, now)
     news = News()
-    with changing:
+    with changing, ctx.db.together():
         for product, page in pages.items():
             take_news(ctx, news, product, page, now)
         if news.products:
@@ -745,7 +754,7 @@ def wanted_by_someone(ctx: JobCtx) -> set[int]:
 
 def read_due(ctx: JobCtx, now: datetime) -> dict[int, Page | None]:
     rows = ctx.db.query_all("SELECT id FROM " + table(ctx, "products") + " WHERE checked_at <= ? "
-                            "ORDER BY failed_since IS NOT NULL, RANDOM();",
+                            "ORDER BY RANDOM();",
                             ((now - recent).isoformat(timespec="seconds"),))
     wanted = wanted_by_someone(ctx)
     pages: dict[int, Page | None] = {}
@@ -770,10 +779,9 @@ def read_due(ctx: JobCtx, now: datetime) -> dict[int, Page | None]:
 
 
 def take_news(ctx: JobCtx, news: News, product: int, page: Page | None, now: datetime) -> None:
-    row = product_of(ctx, product)
-    if row is None:
+    row, moment = product_of(ctx, product), now.isoformat(timespec="seconds")
+    if row is None or row['checked_at'] > moment:
         return
-    moment = now.isoformat(timespec="seconds")
     if page is not None:
         changes = store(ctx, product, page, moment)
         if changes:
@@ -840,10 +848,13 @@ def keep(ctx: JobCtx, news: News, now: datetime) -> None:
 def tell(ctx: JobCtx, now: datetime) -> None:
     ctx.db.execute("DELETE FROM " + table(ctx, "news") + " WHERE created_at < ?;",
                    ((now - news_kept).isoformat(timespec="seconds"),))
-    told = set()
+    told, waiting = set(), set()
     for row in ctx.db.query_all("SELECT * FROM " + table(ctx, "news") + " ORDER BY id;"):
+        if row['user_id'] in waiting:
+            continue
         if ctx.can_use(row['user_id']):
             if not ctx.send(row['user_id'], View(text=row['text'])):
+                waiting.add(row['user_id'])
                 continue
             told.add(row['user_id'])
         ctx.db.execute("DELETE FROM " + table(ctx, "news") + " WHERE id = ?;", (row['id'],))

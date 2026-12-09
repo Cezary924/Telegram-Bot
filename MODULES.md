@@ -316,6 +316,8 @@ ctx.arguments  # arguments from the callback data
 ctx.state["step"] = "2"  # per user and module, kept in the database
 ctx.nav  # where the user is, and what each screen of this module remembered
 ctx.db  # this module's own tables
+with ctx.db.together():  # what is written inside is saved whole or not at all, so keep it short and without waiting
+    ...
 ctx.token("service_key")  # only the secrets declared in the manifest
 ctx.has_token("service_key")  # whether a declared secret is set at all
 ctx.setting("service_url")  # a declared entry of config.yaml, None when it is missing
