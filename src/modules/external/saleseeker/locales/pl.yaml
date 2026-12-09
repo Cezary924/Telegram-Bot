@@ -33,7 +33,7 @@ nothing: Nie znalazłem takiego produktu na Ceneo, napisz nazwę inaczej albo wk
 no_offers: Żaden z większych sklepów go teraz nie sprzedaje, dam Ci znać, gdy się pojawi
 already: Ten produkt jest już na Twojej liście
 full: Masz już {limit} produktów, usuń któryś, żeby dodać następny
-unreachable: Ceneo teraz nie odpowiada, spróbuj ponownie później
+unreachable: Nie można teraz sprawdzić cen, spróbuj ponownie później
 sure: Czy na pewno chcesz usunąć ten produkt?
 
 change:
@@ -50,7 +50,7 @@ watching: Śledzone produkty
 actions:
   find: Wyszukuje produkty na Ceneo po nazwie albo linku i podaje ich numery, potrzebne przed dodaniem
   add: Zaczyna śledzić ceny produktu dla użytkownika, który potwierdza to przyciskiem
-  list: Wypisuje produkty śledzone przez użytkownika z obecnymi cenami w sklepach i najniższą ceną dotąd
+  list: Wypisuje produkty śledzone przez użytkownika z obecnymi cenami w najtańszych sklepach i najniższą ceną dotąd
   delete: Przestaje śledzić produkt użytkownika, który potwierdza to przyciskiem
 parameters:
   product: Nazwa produktu, jak najdokładniejsza, albo jego link z Ceneo

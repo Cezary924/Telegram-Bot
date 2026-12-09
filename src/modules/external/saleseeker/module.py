@@ -22,7 +22,9 @@ mark = "🏷️ "
 marks = {'down': "⬇️ ", 'up': "⬆️ ", 'new': "🆕 ", 'lost': "💔 "}
 interval = 60 * 60
 recent = timedelta(minutes=30)
+single_margin = timedelta(hours=1)
 failing_after = timedelta(hours=24)
+news_kept = timedelta(hours=24)
 missed_before_told = 2
 refused_in_a_row = 3
 pause = 3.0
@@ -33,6 +35,7 @@ title_size = 60
 message_size = 3500
 context_limit = 4
 shown_shops = 40
+told_shops = 10
 query_size = 150
 timeouts = (5, 20)
 found_limit = 8
@@ -58,13 +61,17 @@ browser = {'User-Agent': "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 link_pattern = re.compile(r"(?<![\w.-])(?:https?://)?(?:www\.|m\.)?ceneo\.pl/(\d{1,12})(?![\w/-])", re.IGNORECASE)
 title_end = re.compile(r"\s+-\s+(?:opinie|cen[ay]|ceneo)\b.*$", re.IGNORECASE)
 reviews_pattern = re.compile(r"(\d[\d\s]*) opini")
-domain_pattern = re.compile(r"(?:\.[a-z]{2,4})+$", re.IGNORECASE)
+domain_pattern = re.compile(r"(?:\.(?:com|net|org))?\.[a-z]{2,4}$", re.IGNORECASE)
 rest_pattern = re.compile(r"remainingInit\('(\d+clr;[^'\s]+)'\)")
 found_key = "found"
 changing = threading.Lock()
 
 
 class Missing(Exception):
+    pass
+
+
+class Full(Exception):
     pass
 
 
@@ -153,7 +160,7 @@ def price_of(tag: Tag) -> int | None:
     digits = re.sub(r"\s", "", found.get_text()).replace(",", ".") if found is not None else ""
     try:
         return round(float(digits) * 100) or None
-    except ValueError:
+    except (ValueError, OverflowError):
         return None
 
 
@@ -247,11 +254,17 @@ def results_of(payload) -> list[tuple[int, str]]:
 def searched(ctx: Ctx, query: str) -> list[tuple[int, str]]:
     found: dict[int, str] = {}
     for ending in search_endings:
-        response = http_search(query + ending)
-        if response.status_code in (401, 402, 429) and ctx.has_token("firecrawl_key"):
-            response = http_search(query + ending, ctx.token("firecrawl_key"))
-        response.raise_for_status()
-        for product, name in results_of(response.json()):
+        try:
+            response = http_search(query + ending)
+            if response.status_code in (401, 402, 429) and ctx.has_token("firecrawl_key"):
+                response = http_search(query + ending, ctx.token("firecrawl_key"))
+            response.raise_for_status()
+            results = results_of(response.json())
+        except (requests.RequestException, ValueError):
+            if not found:
+                raise
+            break
+        for product, name in results:
             found.setdefault(product, name)
     return list(found.items())[:found_limit]
 
@@ -271,7 +284,8 @@ def looked_up(ctx: Ctx, text: str) -> tuple[list[tuple[int, str]], str]:
 
 
 def unreachable(ctx: Ctx, error: Exception) -> str:
-    ctx.error("Could not look for a product - " + type(error).__name__, str(error))
+    ctx.error("Could not look for a product - " + type(error).__name__,
+              "" if isinstance(error, requests.RequestException) else str(error))
     return ctx.t("unreachable")
 
 
@@ -356,6 +370,8 @@ def is_full(ctx: Ctx) -> bool:
 def watch(ctx: Ctx, product: int) -> None:
     page = read_page(product) if product_of(ctx, product) is None else None
     with changing:
+        if is_full(ctx):
+            raise Full
         if product_of(ctx, product) is None:
             if page is None:
                 raise ValueError("the product has just been forgotten")
@@ -365,7 +381,7 @@ def watch(ctx: Ctx, product: int) -> None:
             store(ctx, product, page, now)
         ctx.db.execute("INSERT OR IGNORE INTO " + table(ctx, "watchers") + " (user_id, product_id, added_at) "
                        "VALUES (?, ?, ?);", (ctx.user.id, product, now_moment()))
-    ctx.log("Product " + str(product) + " watched")
+    ctx.log("Product added")
 
 
 def forget_unwatched(ctx: Ctx | JobCtx) -> None:
@@ -378,7 +394,7 @@ def unwatch(ctx: Ctx, product: int) -> None:
         ctx.db.execute("DELETE FROM " + table(ctx, "watchers") + " WHERE user_id = ? AND product_id = ?;",
                        (ctx.user.id, product))
         forget_unwatched(ctx)
-    ctx.log("Product " + str(product) + " no longer watched")
+    ctx.log("Product deleted")
 
 
 # ----- menu -----
@@ -441,6 +457,8 @@ def taken(ctx: Ctx, product: int) -> View:
         return ctx.retry(ctx.t("full", limit=product_limit))
     try:
         watch(ctx, product)
+    except Full:
+        return ctx.retry(ctx.t("full", limit=product_limit))
     except Missing:
         return ctx.retry(ctx.t("nothing"))
     except (requests.RequestException, ValueError) as error:
@@ -602,6 +620,9 @@ def draw(steps: list[Step], title: str, others: str) -> bytes:
                 axes.plot([step.start, step.end], [step.price / 100] * 2, color=color, linewidth=2, marker="o",
                           markersize=5, markevery=[0])
     axes.legend(frameon=False, loc="upper left", bbox_to_anchor=(1, 1), labelcolor=palette['ink'], fontsize=8)
+    if steps[0].start == steps[-1].end:
+        around = [steps[0].start - single_margin, steps[0].start + single_margin]
+        axes.plot(around, [steps[0].price / 100] * 2, alpha=0)
     date_axis(axes)
     return picture(figure)
 
@@ -633,8 +654,10 @@ def chart(ctx: Ctx) -> View:
 
 def prices_text(ctx: Ctx, row) -> dict:
     lowest = lowest_of(ctx, row['id'])
-    return {'product_id': row['id'], 'name': row['name'], 'checked_at': shown(row['checked_at']),
-            'prices_pln': {shop_name(offer['shop']): offer['price'] / 100 for offer in offers_of(ctx, row['id'])},
+    prices: dict[str, float] = {}
+    for offer in offers_of(ctx, row['id'])[:told_shops]:
+        prices.setdefault(shop_name(offer['shop']), offer['price'] / 100)
+    return {'product_id': row['id'], 'name': row['name'], 'checked_at': shown(row['checked_at']), 'prices_pln': prices,
             'lowest_so_far_pln': lowest['price'] / 100 if lowest is not None else None}
 
 
@@ -664,6 +687,8 @@ def act_add(ctx: Ctx, product_id: int) -> Outcome:
 def added(ctx: Ctx, product: int) -> str:
     try:
         watch(ctx, product)
+    except Full:
+        return ctx.t("full", limit=product_limit)
     except (Missing, requests.RequestException, ValueError) as error:
         return unreachable(ctx, error)
     return saved_text(ctx, product)
@@ -698,27 +723,35 @@ def summary(ctx: Ctx) -> str:
 @module.job(interval=interval, name="check", is_aligned=True)
 def check_prices(ctx: JobCtx) -> None:
     forget_unwatched(ctx)
-    pages = read_due(ctx)
-    if not pages:
-        return
     now = datetime.now()
+    pages = read_due(ctx, now)
     news = News()
     with changing:
         for product, page in pages.items():
             take_news(ctx, news, product, page, now)
-    unread = sum(page is None for page in pages.values())
-    ctx.log("Prices of " + str(len(pages) - unread) + " products checked, " + str(unread) + " unread")
-    if news.products:
-        tell(ctx, news)
+        if news.products:
+            keep(ctx, news, now)
+    if pages:
+        unread = sum(page is None for page in pages.values())
+        ctx.log("Prices of " + str(len(pages) - unread) + " products checked, " + str(unread) + " unread")
+    tell(ctx, now)
 
 
-def read_due(ctx: JobCtx) -> dict[int, Page | None]:
+def wanted_by_someone(ctx: JobCtx) -> set[int]:
+    rows = ctx.db.query_all("SELECT user_id, product_id FROM " + table(ctx, "watchers") + ";")
+    allowed = {user_id for user_id in {row['user_id'] for row in rows} if ctx.can_use(user_id)}
+    return {row['product_id'] for row in rows if row['user_id'] in allowed}
+
+
+def read_due(ctx: JobCtx, now: datetime) -> dict[int, Page | None]:
     rows = ctx.db.query_all("SELECT id FROM " + table(ctx, "products") + " WHERE checked_at <= ? "
                             "ORDER BY failed_since IS NOT NULL, RANDOM();",
-                            ((datetime.now() - recent).isoformat(timespec="seconds"),))
+                            ((now - recent).isoformat(timespec="seconds"),))
+    wanted = wanted_by_someone(ctx)
     pages: dict[int, Page | None] = {}
     for row in rows:
-        pages[row['id']] = None
+        if row['id'] in wanted:
+            pages[row['id']] = None
     refused = 0
     for number, product in enumerate(pages):
         if number:
@@ -789,7 +822,7 @@ def messages_of(blocks: list[str]) -> list[str]:
     return joined([part for block in blocks for part in joined(block.split("\n"), "\n")], "\n\n")
 
 
-def tell(ctx: JobCtx, news: News) -> None:
+def keep(ctx: JobCtx, news: News, now: datetime) -> None:
     watching: dict[int, dict[int, str]] = {}
     for row in ctx.db.query_all("SELECT watcher.user_id, product.id, product.name FROM " + table(ctx, "watchers") +
                                 " AS watcher JOIN " + table(ctx, "products") + " AS product "
@@ -799,5 +832,20 @@ def tell(ctx: JobCtx, news: News) -> None:
     for user_id, names in watching.items():
         language = ctx.language_of(user_id)
         for text in messages_of(blocks_of(ctx, language, names, news)):
-            ctx.send(user_id, View(text=mark + "<b>" + ctx.t("title", language) + ":</b>\n\n" + text))
-    ctx.log("Price news sent to " + str(len(watching)) + " people")
+            ctx.db.execute("INSERT INTO " + table(ctx, "news") + " (user_id, text, created_at) VALUES (?, ?, ?);",
+                           (user_id, mark + "<b>" + ctx.t("title", language) + ":</b>\n\n" + text,
+                            now.isoformat(timespec="seconds")))
+
+
+def tell(ctx: JobCtx, now: datetime) -> None:
+    ctx.db.execute("DELETE FROM " + table(ctx, "news") + " WHERE created_at < ?;",
+                   ((now - news_kept).isoformat(timespec="seconds"),))
+    told = set()
+    for row in ctx.db.query_all("SELECT * FROM " + table(ctx, "news") + " ORDER BY id;"):
+        if ctx.can_use(row['user_id']):
+            if not ctx.send(row['user_id'], View(text=row['text'])):
+                continue
+            told.add(row['user_id'])
+        ctx.db.execute("DELETE FROM " + table(ctx, "news") + " WHERE id = ?;", (row['id'],))
+    if told:
+        ctx.log("Price news sent to " + str(len(told)) + " people")

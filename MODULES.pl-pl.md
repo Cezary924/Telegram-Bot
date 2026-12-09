@@ -355,8 +355,8 @@ ctx.notify(user_id, view)  # pisze do innego użytkownika jako powiadomienie
 > Moduły zewnętrzne nie mają tych atrybutów w ogóle.
 
 Handler zadania w tle przyjmuje zamiast powyższego ```JobCtx```: ```db```, ```t(klucz, język)```,
-```language_of(user_id)```,
-```send(user_id, view)``` i ```log```.
+```language_of(user_id)```, ```can_use(user_id)```, ```send(user_id, view)``` i ```log```. ```can_use``` mówi, czy dana
+osoba nadal ma dostęp do modułu, a ```send``` zwraca ```False```, gdy wiadomość nie doszła.
 
 ## 🤝 Współpraca modułów
 

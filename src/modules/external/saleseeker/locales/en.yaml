@@ -33,7 +33,7 @@ nothing: I have not found such a product on Ceneo, write its name differently or
 no_offers: None of the bigger shops sells it now, I will tell you when one does
 already: This product is already on your list
 full: You already have {limit} products, delete one to add another
-unreachable: Ceneo does not answer now, try again later
+unreachable: The prices cannot be checked now, try again later
 sure: Do you really want to delete this product?
 
 change:
@@ -50,7 +50,7 @@ watching: Tracked products
 actions:
   find: Looks up products on Ceneo by name or by a link and gives their numbers, needed before adding one
   add: Starts tracking the prices of a product for the user, who confirms it with a button
-  list: Lists the products the user tracks with the current prices in the shops and the lowest price so far
+  list: Lists the products the user tracks with the current prices in the cheapest shops and the lowest price so far
   delete: Stops tracking a product for the user, who confirms it with a button
 parameters:
   product: The name of the product, as exact as possible, or its link from Ceneo

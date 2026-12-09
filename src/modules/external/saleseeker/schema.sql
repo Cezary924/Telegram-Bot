@@ -31,3 +31,10 @@ CREATE TABLE IF NOT EXISTS module_saleseeker_prices (
 );
 
 CREATE INDEX IF NOT EXISTS module_saleseeker_prices_by_product ON module_saleseeker_prices (product_id, id);
+
+CREATE TABLE IF NOT EXISTS module_saleseeker_news (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    text TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);

@@ -4,7 +4,7 @@ import pytest
 import requests
 
 from core.api import Ctx, JobCtx, Role, User
-from core.testing import make_callback, make_message, not_none
+from core.testing import make_callback, make_message, not_none, printed
 from modules.external.saleseeker import module as tracker
 
 product_1 = 12345678
@@ -170,7 +170,8 @@ def test_offers_of_similar_products_are_left_out():
 
 
 def test_an_offer_without_a_shop_or_a_price_is_left_out():
-    found = tracker.page_of(page(offer("", "10,00"), offer("x-kom.pl", "zapytaj"), offer("empik.com", "12,00")))
+    found = tracker.page_of(page(offer("", "10,00"), offer("x-kom.pl", "zapytaj"),
+                                 offer("obi.pl", "inf"), offer("empik.com", "12,00")))
     assert [one.shop for one in found.offers] == ["empik.com"]
 
 
@@ -207,6 +208,7 @@ def test_a_price_shows_grosze_only_when_there_are_any(price, expected):
 
 @pytest.mark.parametrize("shop, expected", [("empik.com", "Empik"), ("Euro.com.pl", "RTV EURO AGD"),
                                             ("idream.pl", "idream"), ("shop.com.pl", "shop"),
+                                            ("shop.asus.com", "shop.asus"),
                                             ("81-SPORTS", "81-SPORTS")])
 def test_a_shop_is_shown_by_its_name(shop, expected):
     assert tracker.shop_name(shop) == expected
@@ -293,9 +295,9 @@ def test_a_name_too_long_is_refused(app, bot, ceneo):
 def test_a_silent_ceneo_says_so(app, bot, ceneo):
     ceneo.is_down = True
     follow(app, bot)
-    assert "Ceneo does not answer now" in bot.last.text
+    assert "The prices cannot be checked now" in bot.last.text
     send(app, "product")
-    assert "Ceneo does not answer now" in bot.last.text
+    assert "The prices cannot be checked now" in bot.last.text
 
 
 def test_the_search_uses_the_key_only_when_refused_without_it(app, ceneo, monkeypatch):
@@ -304,6 +306,31 @@ def test_the_search_uses_the_key_only_when_refused_without_it(app, ceneo, monkey
     ceneo.statuses = [429]
     tracker.searched(context(app), "product")
     assert [key for _, key in ceneo.queries] == ["", "key", ""]
+
+
+def test_a_refused_second_search_keeps_what_was_found(app, ceneo):
+    ceneo.statuses = [200, 429]
+    assert [name for _, name in tracker.searched(context(app), "product")] == [name_1, name_2]
+    ceneo.statuses = [429]
+    with pytest.raises(requests.HTTPError):
+        tracker.searched(context(app), "product")
+
+
+def test_ceneo_is_asked_without_following_it_elsewhere(monkeypatch):
+    asked = []
+    monkeypatch.setattr("requests.get", lambda url, **options: asked.append(options) or Answer())
+    tracker.http_get(tracker.product_url)
+    assert asked[0]['allow_redirects'] is False and asked[0]['timeout'] == tracker.timeouts
+
+
+def test_the_log_does_not_tell_which_product(app, bot, ceneo, capsys):
+    follow(app, bot)
+    click(app, bot, "remove_confirmed:" + str(product_1))
+    ceneo.is_down = True
+    follow(app, bot)
+    logged = printed(capsys)
+    assert "Product added" in logged and "Product deleted" in logged and "Could not look for a product" in logged
+    assert str(product_1) not in "".join(line for line in logged.split("\n") if "roduct" in line)
 
 
 def test_the_same_product_is_not_added_twice(app, bot, ceneo):
@@ -322,6 +349,15 @@ def test_the_list_has_a_limit(app, bot, ceneo, monkeypatch):
     click(app, bot, "take:" + str(product_2))
     assert "You already have 1 products" in bot.last.text
     assert len(rows(app, "watchers")) == 1
+
+
+def test_products_added_at_once_stay_within_the_limit(app, ceneo, monkeypatch):
+    monkeypatch.setattr(tracker, "product_limit", 1)
+    tracker.watch(context(app), product_1)
+    with pytest.raises(tracker.Full):
+        tracker.watch(context(app), product_2)
+    assert "You already have 1 products" in tracker.added(context(app), product_2)
+    assert [row['id'] for row in rows(app, "products")] == [product_1]
 
 
 def test_two_people_share_one_product(app, bot, ceneo):
@@ -429,6 +465,59 @@ def test_each_person_hears_in_their_language_about_their_products_only(app, bot,
     assert name_2 in told[2] and "(było 1199 zł)" in told[2]
 
 
+def test_news_that_did_not_arrive_come_with_the_next_check(app, bot, ceneo, monkeypatch):
+    follow(app, bot)
+    ceneo.pages[product_1] = page(offer("x-kom.pl", "999,00"), offer("empik.com", "1 069,99"))
+    with monkeypatch.context() as broken:
+        broken.setattr(JobCtx, "send", lambda self, user_id, view: False)
+        assert news(app, bot) == []
+    assert "⬇️ x-kom: <i>999 zł</i> (was 1099 zł)" in news(app, bot)[0]
+    assert news(app, bot) == [] and rows(app, "news") == []
+
+
+def test_news_that_cannot_arrive_are_dropped_after_a_day(app, bot, ceneo, monkeypatch):
+    follow(app, bot)
+    ceneo.pages[product_1] = page(offer("x-kom.pl", "999,00"), offer("empik.com", "1 069,99"))
+    with monkeypatch.context() as broken:
+        broken.setattr(JobCtx, "send", lambda self, user_id, view: False)
+        check(app)
+    app.storage.database.execute("UPDATE module_saleseeker_news SET created_at = '2026-01-01T10:00:00';")
+    assert news(app, bot) == [] and rows(app, "news") == []
+
+
+@pytest.mark.parametrize("is_banned", [True, False])
+def test_a_person_without_access_hears_nothing(app, bot, ceneo, is_banned):
+    follow(app, bot)
+    follow(app, bot, user_id=2)
+    follow(app, bot, product_2, user_id=2)
+    if is_banned:
+        app.storage.users.set_role(2, Role.BANNED)
+    else:
+        app.storage.access.allow(2, "saleseeker", False)
+    ceneo.asked.clear()
+    ceneo.pages[product_1] = page(offer("x-kom.pl", "999,00"), offer("empik.com", "1 069,99"))
+    bot.clear()
+    check(app)
+    assert [message.chat_id for message in bot.sent] == [1]
+    assert len(ceneo.asked) == 1 and rows(app, "news") == []
+
+
+def test_names_are_escaped_in_the_news(app, bot, ceneo):
+    ceneo.pages[product_1] = page(offer("x-kom.pl", "1 099,00"), name="A &lt;b&gt; &amp; C")
+    follow(app, bot)
+    ceneo.pages[product_1] = page(offer("x-kom.pl", "999,00"), name="A &lt;b&gt; &amp; C")
+    assert "<b>A &lt;b&gt; &amp; C</b>" in news(app, bot)[0]
+
+
+def test_a_shop_missed_once_is_not_shown(app, bot, ceneo):
+    follow(app, bot)
+    app.storage.database.execute("UPDATE module_saleseeker_products SET checked_at = '2026-01-01T10:00:00';")
+    app.storage.database.execute("UPDATE module_saleseeker_offers SET seen_at = '2026-01-01T10:00:00';")
+    ceneo.pages[product_1] = page(offer("x-kom.pl", "1 099,00"))
+    check(app)
+    assert [row['shop'] for row in tracker.offers_of(context(app), product_1)] == ["x-kom.pl"]
+
+
 def test_a_shop_is_gone_only_after_two_checks(app, bot, ceneo):
     follow(app, bot)
     ceneo.pages[product_1] = page(offer("x-kom.pl", "1 099,00"))
@@ -507,7 +596,25 @@ def test_a_vanished_product_does_not_stop_the_others(app, bot, ceneo):
     for product in range(1, 5):
         del ceneo.pages[product]
     ceneo.pages[5] = page(offer("x-kom.pl", "9,00"), name="Product 5")
+    ceneo.asked.clear()
     assert "Product 5" in news(app, bot)[0]
+    assert len(ceneo.asked) == 5
+
+
+def test_only_refusals_in_a_row_stop_a_check(app, bot, ceneo, monkeypatch):
+    for product in range(1, 8):
+        ceneo.pages[product] = page(offer("x-kom.pl", "10,00"), name="Product " + str(product))
+        follow(app, bot, product)
+    ceneo.asked.clear()
+    answer = ceneo.get
+
+    def every_third(url: str) -> Answer:
+        found = answer(url)
+        return found if len(ceneo.asked) % 3 == 0 else Answer(status=503)
+
+    monkeypatch.setattr(tracker, "http_get", every_third)
+    check(app)
+    assert len(ceneo.asked) == 7
 
 
 def test_a_long_list_of_shops_is_cut(app, bot, ceneo, monkeypatch):
@@ -586,12 +693,27 @@ def test_the_assistant_finds_adds_lists_and_deletes(app, ceneo):
     assert rows(app, "products") == []
 
 
+def test_the_assistant_changes_nothing_without_a_confirmation(app):
+    confirmed = {action.name for action in not_none(app.registry.get("saleseeker")).actions if action.is_confirmed}
+    assert confirmed == {"add", "delete"}
+
+
+def test_the_assistant_gets_the_lower_price_of_two_shops_of_one_name(app, ceneo, monkeypatch):
+    monkeypatch.setattr(tracker, "told_shops", 3)
+    ceneo.pages[product_1] = page(offer("ikea.com", "150,00"), offer("ikea.pl", "100,00"), offer("obi.pl", "120,00"),
+                                  offer("empik.com", "200,00"))
+    ctx = context(app)
+    tracker.watch(ctx, product_1)
+    listed = tracker.act_list(ctx).result
+    assert isinstance(listed, list) and listed[0]['prices_pln'] == {'IKEA': 100.0, 'OBI': 120.0}
+
+
 def test_the_assistant_hears_why_not(app, ceneo, monkeypatch):
     ctx = context(app)
     assert "no such product" in str(tracker.act_add(ctx, 999).result)
     ceneo.is_down = True
-    assert "does not answer" in str(tracker.act_add(ctx, product_1).result)
-    assert "does not answer" in str(tracker.act_find(ctx, "product").result)
+    assert "cannot be checked" in str(tracker.act_add(ctx, product_1).result)
+    assert "cannot be checked" in str(tracker.act_find(ctx, "product").result)
     monkeypatch.setattr(tracker, "product_limit", 0)
     assert "You already have 0 products" in str(tracker.act_add(ctx, product_1).result)
 
