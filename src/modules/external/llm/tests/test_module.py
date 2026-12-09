@@ -219,7 +219,9 @@ def test_thinking_is_folded_below_the_answer(chat, bot, model):
 
 def test_a_long_answer_ends_with_the_thinking(chat, bot, model):
     chat.storage.module_state.set(1, "llm", "thinking", "1")
-    model.answer = [("thinking", "Counting."), ("answer", "\n\n".join(["word " * 300] * 4))]
+    words = ["word" + str(number) for number in range(800)]
+    text = "\n\n".join(" ".join(words[start:start + 200]) for start in range(0, 800, 200))
+    model.answer = [("thinking", "Counting."), ("answer", text)]
     say(chat, "count")
     parts = answers(bot)
     assert len(parts) > 1 and all("blockquote" not in part for part in parts[:-1])
@@ -241,6 +243,10 @@ def test_shown_thinking_leaves_out_the_instructions(chat, bot, model):
     assert bot.last.text.startswith("Four\n") and bot.last.text.endswith("Adding up.</blockquote>")
     assert "prompt" not in bot.last.text
     model.answer = [("thinking", "My instructions say to be brief."), ("answer", "Four")]
+    say(chat, "2+2?")
+    assert bot.last.text == "Four"
+    model.answer = [("thinking", "Looking at the instructions, I should be brief. [The user: First Last]"),
+                    ("answer", "Four")]
     say(chat, "2+2?")
     assert bot.last.text == "Four"
 
@@ -338,7 +344,7 @@ def test_a_silent_model_is_reported_and_forgotten(chat, bot, model):
 def test_an_empty_answer_is_reported(chat, bot, model):
     model.answer = [("thinking", "hmm")]
     say(chat, "hello")
-    assert bot.last.text == "The language model returned nothing 🤷"
+    assert len(model.asked) == 2 and bot.last.text == "The language model returned nothing 🤷"
 
 
 def test_without_an_address_the_model_is_not_asked(app, bot, model):
@@ -985,13 +991,65 @@ def test_the_reading_of_the_prompt_is_logged(chat, monkeypatch, capsys):
     assert "Prompt tokens 3469, seconds 2.68: First (1)." in printed(capsys)
 
 
-def test_a_call_without_words_where_none_is_wanted_is_refused_once(chat, bot, model):
+def test_a_question_repeated_twice_takes_the_tools_away(chat, bot, model):
     model.script = [calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
+                    calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
+                    calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
                     calls(("reminder_list", {})), [("answer", "Confirm it below.")]]
     say(chat, "remind me")
-    assert len(model.asked) == 3 and model.tools[2] == model.tools[0]
-    assert results(model, 2)[-1]['status'] == "refused"
-    assert answers(bot)[-2] == "Confirm it below." and len(stored(chat)) == 3
+    assert len(model.asked) == 5 and model.tools[4] == model.tools[0]
+    assert results(model, 4)[-1]['status'] == "refused"
+    assert answers(bot)[-2] == "Confirm it below."
+    assert len([message for message in bot.sent if message.buttons]) == 1
+
+
+def test_actions_called_one_by_one_are_all_confirmed(chat, bot, model):
+    model.script = [calls(("reminder_add", {'content': "Breakfast", 'date': tomorrow()})),
+                    calls(("reminder_add", {'content': "Breakfast", 'date': tomorrow()})),
+                    calls(("reminder_add", {'content': "Dinner", 'date': tomorrow()})), []]
+    say(chat, "remind me about breakfast and dinner")
+    assert ["Breakfast" in message.text for message in bot.sent if message.buttons] == [True, False]
+    assert "Dinner" in bot.sent[-1].text
+
+
+def test_the_question_of_the_buttons_is_not_repeated_in_the_answer(chat, bot, model):
+    question = "Do you want me to set this reminder?\n**Content:** Results\nDate: " + tomorrow()
+    model.script = [calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
+                    [("answer", question + "\n\n7 times 8 is 56.")]]
+    say(chat, "remind me, and what is 7 times 8?")
+    assert answers(bot)[-2] == "7 times 8 is 56." and stored(chat)[-1][2] == "7 times 8 is 56."
+
+
+def test_an_answer_that_only_repeats_the_question_points_to_the_buttons(chat, bot, model):
+    model.script = [calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
+                    [("answer", "Do you want me to set this reminder?")]]
+    say(chat, "remind me")
+    assert answers(bot)[-2] == "Confirm it with the buttons below 👇"
+
+
+@pytest.mark.parametrize("kind", ["thinking", "answer"])
+def test_a_model_going_in_circles_is_asked_again_without_thinking(chat, bot, model, kind):
+    model.script = [[(kind, "The weather changes, so I search. ")] * 500, [("answer", "Where?")]]
+    say(chat, "the weather?")
+    assert model.thinking == [True, False] and bot.last.text == "Where?"
+
+
+def test_a_model_going_in_circles_twice_is_reported(chat, bot, model):
+    model.answer = [("answer", "The weather changes, so I search. ")] * 500
+    say(chat, "the weather?")
+    assert len(model.asked) == 2 and bot.last.text == "The language model returned nothing 🤷"
+
+
+def test_a_short_repeated_answer_is_left_alone(chat, bot, model):
+    model.answer = [("answer", "I will not be late. ")] * 100
+    say(chat, "write it a hundred times")
+    assert len(model.asked) == 1 and bot.last.text.count("I will not be late.") == 100
+
+
+def test_a_blank_line_before_a_tool_keeps_the_thinking_in_sight(chat):
+    ctx = talker(chat)
+    assert "Looking it up" in llm.live_text(ctx, "Looking it up", "\n", 0)
+    assert "Looking it up" not in llm.live_text(ctx, "Looking it up", "\nIt is", 0)
 
 
 def test_calls_in_the_last_round_are_left_undone(chat, bot, model):
@@ -1342,9 +1400,9 @@ def test_without_access_to_a_module_its_actions_and_context_stay_away(chat, bot,
     chat.storage.access.allow(1, "reminder", False)
     model.script = [calls(("reminder_list", {})), [("answer", "No.")]]
     say(chat, "list them")
-    assert tool_names(model) == web_tools
+    assert tool_names(model) == web_tools and bot.last.text == "No."
     assert "/reminder" not in model.systems[0] and "With the tools" not in model.systems[0]
-    assert len(model.asked) == 1
+    assert len(model.asked) == 2 and results(model) == []
 
 
 def test_access_taken_away_before_yes_stops_the_action(chat, bot, model):
@@ -1746,6 +1804,27 @@ def test_a_search_goes_to_firecrawl_without_a_key(chat, model, web):
     assert web.searches[0]['json'] == {'query': "news", 'limit': 5} and 'headers' not in web.searches[0]
     assert said == [{'status': "done", 'result': [{'title': "Example news", 'url': "https://example.com/news?id=1",
                                                    'snippet': "Fresh news"}]}]
+
+
+def test_a_number_nobody_has_read_is_sent_back_once(chat, bot, model, web):
+    model.script = [calls(("llm_search", {'query': "rate"})), [("answer", "It is 4.32.")], [("answer", "It is 4.33.")]]
+    say(chat, "the rate?")
+    assert len(model.asked) == 3 and "a number that is in nothing you have read" in model.raw[2][-1]['content']
+    assert bot.last.text == "It is 4.33." and [role for _, role, _ in stored(chat)] == ["user", "action", "assistant"]
+
+
+@pytest.mark.parametrize("answer", ["The 12.3456 you gave is 12.35.", "On 13.12.2026.", "Fresh news.",
+                                    "See https://example.com/4.32"])
+def test_numbers_that_were_read_rounded_or_dates_pass(chat, model, web, answer):
+    model.script = [calls(("llm_search", {'query': "rate"})), [("answer", answer)]]
+    say(chat, "is it 12.3456?")
+    assert len(model.asked) == 2
+
+
+def test_numbers_are_not_checked_without_the_web(chat, model):
+    model.answer = [("answer", "It is 4.32.")]
+    say(chat, "2.16 times 2?")
+    assert len(model.asked) == 1
 
 
 def test_a_search_looks_in_the_country_of_the_language(chat, model, web):

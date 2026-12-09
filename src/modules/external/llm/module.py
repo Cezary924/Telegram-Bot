@@ -98,10 +98,17 @@ action_role = "action"
 speakers = {'user': "export_you", action_role: "export_action"}
 off_prefix = "off."
 note_size = 300
+thinking_limit = 12000
+loop_marks = {'thinking': (1500, 150, 3), 'answer': (3000, 60, 5)}
 on_mark = "✅ "
 off_mark = "⬜ "
 weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 private_pattern = re.compile("|".join([
+    r"\b(?:looking at|according to|as per|per|based on|follow(?:ing)?|check(?:ing)?|implied by|against)"
+    r" (?:(?:the|all|my|these|those|prompt|developer|system) )*(?:instructions?|guidelines|rules)\b",
+    r"\binstructions? (?:also |here |above |don't |do not |doesn't )*"
+    r"(?:say|specif|state|mention|require|tell|list|impl)",
+    r"\[(?:the user|użytkownik):",
     r"system[ -]?(?:prompt|message|instruction|note|rule)s?", r"\bpromp[tc]", r"systemow",
     r"\bthe system (?:says|said|tells|told|wants|asks|asked|instructs|instructed|requires|notes|mentions|states)",
     r"developer (?:message|instruction|prompt)s?",
@@ -117,6 +124,8 @@ private_pattern = re.compile("|".join([
     r"\b(?:kazano|napisano|powiedziano|polecono) mi",
     r"\b(?:nie wolno mi|nie mogę|nie powinienem|nie powinnam|mam nie|żeby nie) (?:ujawni|zdradz|pokaz|wspomin|podawa)",
     r"\btylko dla mnie\b", r"\bnazw\w* narzędzi"]), re.IGNORECASE)
+figure = re.compile(r"\d+[.,:]\d+")
+lone_figure = re.compile(r"(?<![\d.,:])\d+[.,:]\d+(?![.,:]?\d)")
 sentence_end = re.compile(r"(?<=[.!?…])\s+")
 answering: set[int] = set()
 answering_lock = threading.Lock()
@@ -850,9 +859,43 @@ def discreet(thinking: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 
 
+def loops(said: dict, kind: str) -> bool:
+    text = said[kind]
+    least, size, times = loop_marks[kind]
+    return len(said['thinking']) > thinking_limit or (len(text) > least and text.count(text[-size:]) > times)
+
+
+def unseen(answer: str, messages: list[dict], done: list[tuple]) -> bool:
+    if not any(tool.startswith(module.name + "_") and said['status'] == "done" for tool, _, said, _ in done):
+        return False
+    known = figures(json.dumps(messages, ensure_ascii=False, default=str), figure)
+    return any(not is_known(found, known) for found in figures(link_pattern.sub("", answer), lone_figure))
+
+
+def figures(text: str, pattern: re.Pattern) -> set[str]:
+    return {found.replace(",", ".") for found in pattern.findall(text)}
+
+
+def is_known(found: str, known: set[str]) -> bool:
+    if found in known or ":" in found:
+        return found in known
+    places = len(found.split(".")[1])
+    return any(abs(float(number) - float(found)) <= 10 ** -places for number in known if ":" not in number)
+
+
+def without_questions(answer: str, questions: list[str]) -> str:
+    asked = {bare_line(line) for question in questions for line in question.split("\n")} - {""}
+    kept = [line for line in answer.split("\n") if bare_line(line) not in asked]
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
+
+
+def bare_line(line: str) -> str:
+    return re.sub(r"[\W_]+", " ", plain(line)).strip().lower()
+
+
 def live_text(ctx: Ctx, thinking: str, answer: str, frame: int) -> str:
     dots = "." * (frame % 3 + 1)
-    if answer:
+    if answer.strip():
         return ctx.t("writing") + dots + "\n\n" + escape(tail(answer, live_tail))
     shown = discreet(thinking)
     if shown:
@@ -893,27 +936,48 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
     rounds, failures, done, asking = [{'thinking': "", 'answer': ""}], [], [], {}
 
     def read() -> None:
-        is_waiting, is_refused = False, False
+        is_waiting, is_refused, is_checked, is_stuck, repeated = False, False, False, False, 0
         try:
             for number in range(tool_rounds + 2):
                 calls: list[dict] = []
                 may_call, has_answer = number < tool_rounds and not is_waiting and not is_refused, False
-                for kind, piece in stream(ctx, messages, thinks, described):
+                is_looping = False
+                for kind, piece in stream(ctx, messages, thinks and not is_stuck, described):
                     latest = rounds[-1]
                     if isinstance(piece, list):
                         calls = [call for call in piece if call['name'] in tools]
                     elif kind != "tool":
                         latest[kind] += piece
+                        if loops(latest, kind):
+                            is_looping = True
+                            break
                         has_answer = has_answer or (kind == "answer" and bool(piece.strip()))
                     elif latest['answer'].strip():
                         rounds.append({'thinking': "", 'answer': ""})
                     elif latest['thinking'].strip() and not latest['thinking'].endswith("\n\n"):
                         latest['thinking'] = latest['thinking'].rstrip() + "\n\n"
+                is_empty = not calls and not has_answer and not asking and not is_stuck
+                if is_looping or is_empty:
+                    ctx.log("The model went in circles" if is_looping else "The model answered nothing")
+                    rounds[-1] = {'thinking': "", 'answer': ""}
+                    if is_stuck:
+                        return
+                    is_stuck = True
+                    continue
+                if not calls and may_call and not is_checked and unseen(rounds[-1]['answer'], messages, done):
+                    is_checked = True
+                    messages.extend([{'role': "assistant", 'content': rounds[-1]['answer'].strip()},
+                                     {'role': "user", 'content': bare(ctx, "prompt.unseen")}])
+                    rounds[-1]['answer'] = ""
+                    continue
                 if not calls or (not may_call and (has_answer or is_refused)):
                     return
                 if may_call:
+                    waiting = len(asking)
                     results = [perform(ctx, conversation, *tools[call['name']], call, done, asking) for call in calls]
-                    is_waiting = all(result['status'] == "pending_confirmation" for result in results)
+                    repeated += len(asking) == waiting and all(
+                        result['status'] == "pending_confirmation" for result in results)
+                    is_waiting = repeated > 1
                 else:
                     results = [{'status': "refused", 'problem': bare(ctx, "prompt.answer_now")} for _ in calls]
                     is_refused = True
@@ -938,9 +1002,11 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
             live, edited = ctx.reply_live(live_text(ctx, "", "", frame), is_silent=True), time.monotonic()
             continue
         showing = rounds[shown]
-        if live is not None and (not showing['answer'] or time.monotonic() - edited >= edit_every):
+        if live is not None and (not showing['answer'].strip() or time.monotonic() - edited >= edit_every):
             ctx.edit(live, live_text(ctx, showing['thinking'], showing['answer'], frame))
             edited = time.monotonic()
+    for each in rounds if asking else []:
+        each['answer'] = without_questions(each['answer'], [str(view.text) for view in asking.values()])
     answers = [] if failures else [each['answer'].strip() for each in rounds if each['answer'].strip()]
     for tool, arguments, said, called in done:
         remember_action(ctx, conversation, tool, arguments, said, called)
