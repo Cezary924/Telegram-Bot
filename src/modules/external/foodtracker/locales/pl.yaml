@@ -72,7 +72,7 @@ context:
   today: Dzisiaj zjedzone i wypite
 
 actions:
-  add_meal: Zapisuje posiłek z jego kaloriami. Gdy użytkownik nie poda kalorii, oszacuj je i powiedz, że to szacunek
+  add_meal: Zapisuje posiłek z jego kaloriami, co użytkownik potwierdza przyciskiem. Gdy użytkownik nie poda kalorii, oszacuj je i powiedz, że to szacunek
   days: Podaje kalorie z jedzenia i alkoholu z ostatnich dwóch tygodni oraz dzienny cel
 parameters:
   kcal: Ile kilokalorii miał posiłek

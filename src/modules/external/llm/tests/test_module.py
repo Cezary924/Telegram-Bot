@@ -1203,7 +1203,7 @@ def test_the_configured_prompt_comes_first(chat, bot, model, monkeypatch):
     configure(chat, monkeypatch, llm_url="http://model.local/v1", llm_model="small", llm_prompt="You are Gemma.\n")
     say(chat, "hello")
     system = model.systems[0]
-    assert system.startswith("You are Gemma.\n\nNumbers, ids and names of the tools")
+    assert system.startswith("You are Gemma.\n\nThe date in brackets by a message is the real today")
     assert system.index("Numbers, ids") < system.index("Modules of this Telegram bot") < system.index("With the tools")
 
 
@@ -1225,10 +1225,13 @@ def test_the_actions_go_as_tools(chat, bot, model):
     say(chat, "hello")
     assert tool_names(model) == web_tools + ["reminder_add", "reminder_list", "reminder_edit", "reminder_delete"]
     adding = not_none(model.tools[0])[2]['function']
-    assert adding['description'] == "Sets a reminder for the user, who confirms it with a button"
+    assert adding['description'].startswith("Sets one reminder for one moment, which the user confirms with a button")
     assert adding['parameters'] == {
         'type': "object", 'required': ["content", "date"],
-        'properties': {'content': {'type': "string", 'description': "What to remind about, up to 200 characters"},
+        'properties': {'content': {'type': "string",
+                                   'description': "What to remind about, up to 200 characters, as a title of "
+                                                  "its own - about the meeting becomes Meeting, and to buy bread "
+                                                  "becomes Buy bread"},
                        'date': {'type': "string",
                                 'description': "When to remind, in the local time, as YYYY-MM-DD HH:MM or "
                                                "DD.MM.YYYY HH:MM"}}}
@@ -1802,8 +1805,9 @@ def test_a_search_goes_to_firecrawl_without_a_key(chat, model, web):
     said = used(chat, model, "what is new?", ("llm_search", {'query': " news "}))
     assert len(web.searches) == 1 and web.searches[0]['url'] == "https://api.firecrawl.dev/v2/search"
     assert web.searches[0]['json'] == {'query': "news", 'limit': 5} and 'headers' not in web.searches[0]
-    assert said == [{'status': "done", 'result': [{'title': "Example news", 'url': "https://example.com/news?id=1",
-                                                   'snippet': "Fresh news"}]}]
+    assert said[0]['result'] == [{'title': "Example news", 'url': "https://example.com/news?id=1",
+                                  'snippet': "Fresh news"}]
+    assert said[0]['status'] == "done" and "end with the address of the page" in said[0]['note']
 
 
 def test_a_number_nobody_has_read_is_sent_back_once(chat, bot, model, web):
@@ -1850,8 +1854,8 @@ def test_the_first_results_bring_the_beginning_of_their_pages(chat, model, web):
 def test_a_page_that_cannot_be_read_leaves_its_result_as_it_is(chat, model, web):
     web.hosts['example.com'] = ["10.0.0.1"]
     found = used(chat, model, "news?", ("llm_search", {'query': "news"}))[0]
-    assert found == {'status': "done", 'result': [{'title': "Example news", 'url': "https://example.com/news?id=1",
-                                                   'snippet': "Fresh news"}]}
+    assert found['status'] == "done" and found['result'] == [
+        {'title': "Example news", 'url': "https://example.com/news?id=1", 'snippet': "Fresh news"}]
 
 
 @pytest.mark.parametrize("status", [401, 402, 429])

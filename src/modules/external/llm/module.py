@@ -801,6 +801,8 @@ def perform(ctx: Ctx, conversation: int, found: Module, action: Action, call: di
                              buttons=[Button(ctx.t("core:yes_button"), "confirm", key),
                                       Button(ctx.t("core:no_button"), "cancel", key)])
     said = told(outcome)
+    if found.name == module.name and said['status'] == "done":
+        said['note'] = bare(ctx, "prompt.found")
     done.append((action.tool, arguments, said, call['id']))
     ctx.log("Action " + action.tool + " " + said['status'])
     return said

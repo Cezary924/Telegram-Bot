@@ -105,7 +105,7 @@ context:
   kinds: The usual drinks of the user - {kinds}
 
 actions:
-  add_drink: Saves a drink the user had. The usual drinks have their own volume and strength, for your own give both
+  add_drink: Saves a drink the user had, which they confirm with a button. The usual drinks have their own volume and strength, for your own give both
   days: Gives how much the user drank each day of the last two weeks
 parameters:
   kind: The kind of drink - beer, strong_beer, cider, wine, shot (vodka), whisky or custom, unless the context gives other usual drinks of the user. The usual drinks take their volume and strength from the settings of the user
