@@ -1034,10 +1034,78 @@ def test_a_model_going_in_circles_is_asked_again_without_thinking(chat, bot, mod
     assert model.thinking == [True, False] and bot.last.text == "Where?"
 
 
-def test_a_model_going_in_circles_twice_is_reported(chat, bot, model):
+def test_a_model_going_in_circles_twice_shows_what_it_wrote(chat, bot, model):
     model.answer = [("answer", "The weather changes, so I search. ")] * 500
     say(chat, "the weather?")
-    assert len(model.asked) == 2 and bot.last.text == "The language model returned nothing 🤷"
+    assert len(model.asked) == 2 and bot.last.text.startswith("The weather changes, so I search. The weather")
+    assert bot.last.text.count("so I search") < 150
+
+
+long_json = ",\n".join(json.dumps({'id': number, 'name': "User " + str(number), 'role': "user", 'is_active': True,
+                                  'permissions': ["read", "write"], 'created_at': "2026-01-01"})
+                       for number in range(1, 61))
+hours = "\n".join("| " + str(day) + " | Open from 9:00 to 17:00, tickets at the desk, the last entry at 16:30 |"
+                  for day in range(1, 61))
+song = "\n\n".join(" ".join("verse" + str(verse) + "word" + str(word) for word in range(40)) +
+                   "\n\nRoll the wagon, roll it slow, down the river road we go" for verse in range(20))
+
+
+@pytest.mark.parametrize("text", [long_json, hours, song])
+def test_a_long_answer_with_repeated_parts_is_not_cut(chat, model, text):
+    model.answer = [("answer", line + "\n") for line in text.split("\n")]
+    say(chat, "write it")
+    assert len(model.asked) == 1 and stored(chat)[-1][2] == text
+
+
+def test_thinking_without_an_end_is_cut(chat, bot, model, monkeypatch):
+    monkeypatch.setattr(llm, "thinking_limit", 1000)
+    model.script = [[("thinking", "thought" + str(number) + " ") for number in range(200)] + [("answer", "Five")],
+                    [("answer", "Four")]]
+    say(chat, "2+2?")
+    assert model.thinking == [True, False] and bot.last.text == "Four"
+
+
+def test_thinking_of_many_steps_is_not_added_up(chat, bot, model, monkeypatch):
+    monkeypatch.setattr(llm, "thinking_limit", 1000)
+    thought = [("thinking", "thought" + str(number) + " ") for number in range(50)]
+    model.script = [thought + calls(("reminder_list", {})) for _ in range(4)] + [[("answer", "None.")]]
+    say(chat, "my reminders?")
+    assert model.thinking == [True] * 5 and bot.last.text.startswith("None.")
+
+
+def test_the_same_action_worded_differently_is_asked_once(chat, bot, model):
+    model.script = [calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
+                    calls(("reminder_add", {'date': tomorrow(), 'content': "results"})), [("answer", "Confirm it.")]]
+    say(chat, "remind me")
+    assert len([message for message in bot.sent if message.buttons]) == 1
+    assert [role for _, role, _ in stored(chat)] == ["user", "action", "assistant"]
+
+
+def test_lines_of_a_question_stay_in_an_answer_that_does_not_ask(chat, bot, model):
+    model.script = [calls(("reminder_add", {'content': "Flour\nMilk\nEggs", 'date': tomorrow()})),
+                    [("answer", "For pancakes you need:\nFlour\nMilk\nEggs\n\nEnjoy!")]]
+    say(chat, "what do I need for pancakes? remind me of it")
+    assert answers(bot)[-2] == "For pancakes you need:\nFlour\nMilk\nEggs\n\nEnjoy!"
+
+
+def test_a_question_repeated_after_a_shown_answer_points_to_the_buttons(chat, bot, model, monkeypatch):
+    monkeypatch.setattr(llm, "tick", 0.01)
+    asked = calls(("reminder_add", {'content': "Results", 'date': tomorrow()}))
+
+    def stream(_ctx, messages, *_):
+        if messages[-1]['role'] == "tool":
+            deadline = time.monotonic() + 5
+            while "7 times 8 is 56." not in answers(bot) and time.monotonic() < deadline:
+                time.sleep(0.005)
+            yield "answer", json.loads(messages[-1]['content'])['summary']
+            return
+        yield "answer", "7 times 8 is 56."
+        yield from asked
+
+    monkeypatch.setattr(llm, "stream", stream)
+    say(chat, "7 times 8? and remind me")
+    assert answers(bot)[0] == "7 times 8 is 56." and "returned nothing" not in "".join(answers(bot))
+    assert "below" in answers(bot)[1]
 
 
 def test_a_short_repeated_answer_is_left_alone(chat, bot, model):
@@ -1203,7 +1271,7 @@ def test_the_configured_prompt_comes_first(chat, bot, model, monkeypatch):
     configure(chat, monkeypatch, llm_url="http://model.local/v1", llm_model="small", llm_prompt="You are Gemma.\n")
     say(chat, "hello")
     system = model.systems[0]
-    assert system.startswith("You are Gemma.\n\nThe date in brackets by a message is the real today")
+    assert system.startswith("You are Gemma.\n\nThe date in brackets by the last message is the real today")
     assert system.index("Numbers, ids") < system.index("Modules of this Telegram bot") < system.index("With the tools")
 
 
@@ -1817,12 +1885,61 @@ def test_a_number_nobody_has_read_is_sent_back_once(chat, bot, model, web):
     assert bot.last.text == "It is 4.33." and [role for _, role, _ in stored(chat)] == ["user", "action", "assistant"]
 
 
-@pytest.mark.parametrize("answer", ["The 12.3456 you gave is 12.35.", "On 13.12.2026.", "Fresh news.",
-                                    "See https://example.com/4.32"])
-def test_numbers_that_were_read_rounded_or_dates_pass(chat, model, web, answer):
+@pytest.mark.parametrize("read, answer", [
+    ("12.3456", "The 12.3456 you gave is 12.35."), ("news", "On 13.12.2026."), ("news", "Fresh news."),
+    ("news", "See https://example.com/4.32"), ("18.00", "At 18:00."), ("7:30 pm", "O 19:30."), ("08:00", "At 8:00."),
+    ("18:00", "O 18.00."), ("on 2026-03-09", "Dnia 9.03."), ("1234", "It has 1.234 rooms."),
+    ("1,234.56", "Kosztuje 1 234,56 zł."), ("1 234,56", "It costs 1,234.56."), ("38036118", "38.04 million people."),
+    ("3-1", "It ended 3:1.")])
+def test_numbers_written_another_way_pass(chat, model, web, read, answer):
     model.script = [calls(("llm_search", {'query': "rate"})), [("answer", answer)]]
-    say(chat, "is it 12.3456?")
+    say(chat, "is it " + read + "?")
     assert len(model.asked) == 2
+
+
+@pytest.mark.parametrize("read, answer", [("18:00", "At 19:15."), ("4.2537", "It is 4.74."), ("1234", "It is 1.235."),
+                                          ("38036118", "39.04 million people.")])
+def test_numbers_nobody_wrote_are_sent_back(chat, model, web, read, answer):
+    model.script = [calls(("llm_search", {'query': "rate"}))] + [[("answer", answer)]] * 4
+    say(chat, "is it " + read + "?")
+    assert len(model.asked) == 3
+
+
+def test_an_answer_is_sent_back_only_once(chat, bot, model, web):
+    model.script = [calls(("llm_search", {'query': "rate"}))] + [[("answer", "It is 4.3" + str(number) + ".")]
+                                                                 for number in (2, 5, 8)]
+    say(chat, "the rate?")
+    assert len(model.asked) == 3 and bot.last.text == "It is 4.35."
+
+
+@pytest.mark.parametrize("second", [[], [("thinking", "Hmm.")], [("answer", "\n")]])
+def test_the_first_answer_stays_when_the_correction_is_empty(chat, bot, model, web, second):
+    model.script = [calls(("llm_search", {'query': "rate"})), [("answer", "It is 4.32.")], second, second]
+    say(chat, "the rate?")
+    assert bot.last.text == "It is 4.32." and stored(chat)[-1][2] == "It is 4.32."
+
+
+def test_the_first_answer_stays_when_the_correction_fails(chat, bot, model, web, monkeypatch):
+    model.script = [calls(("llm_search", {'query': "rate"})), [("answer", "It is 4.32.")]]
+    stream = model.stream
+
+    def broken(*arguments):
+        if len(model.asked) == 2:
+            raise requests.ConnectionError("gone")
+        yield from stream(*arguments)
+
+    monkeypatch.setattr(llm, "stream", broken)
+    say(chat, "the rate?")
+    assert bot.last.text == "It is 4.32."
+
+
+def test_the_notes_for_the_model_are_not_stored(chat, model, web):
+    web.pages["https://example.com/news?id=1"] = Got(article())
+    found, page = used(chat, model, "news?", ("llm_search", {'query': "news"}),
+                       ("llm_fetch", {'url': "https://example.com/news?id=1"}))
+    assert "the best of these pages" in found['note'] and "the best of these pages" not in page['note']
+    assert "end with the address" in found['note'] and "end with the address" in page['note']
+    assert not any("end with the address" in content for _, _, content in stored(chat))
 
 
 def test_numbers_are_not_checked_without_the_web(chat, model):

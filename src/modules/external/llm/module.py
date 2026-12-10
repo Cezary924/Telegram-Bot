@@ -98,8 +98,11 @@ action_role = "action"
 speakers = {'user': "export_you", action_role: "export_action"}
 off_prefix = "off."
 note_size = 300
-thinking_limit = 12000
-loop_marks = {'thinking': (1500, 150, 3), 'answer': (3000, 60, 5)}
+thinking_limit = 20000
+loop_least = {'thinking': 400, 'answer': 600}
+loop_span = 200
+loop_run = 6
+loop_new = 0.1
 on_mark = "✅ "
 off_mark = "⬜ "
 weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -124,8 +127,11 @@ private_pattern = re.compile("|".join([
     r"\b(?:kazano|napisano|powiedziano|polecono) mi",
     r"\b(?:nie wolno mi|nie mogę|nie powinienem|nie powinnam|mam nie|żeby nie) (?:ujawni|zdradz|pokaz|wspomin|podawa)",
     r"\btylko dla mnie\b", r"\bnazw\w* narzędzi"]), re.IGNORECASE)
-figure = re.compile(r"\d+[.,:]\d+")
-lone_figure = re.compile(r"(?<![\d.,:])\d+[.,:]\d+(?![.,:]?\d)")
+number_pattern = re.compile(r"(?<![\d.,:])(?:\d{1,3}(?:[ \u00a0\u202f.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"
+                            r"(?![.,:]?\d)")
+clock_pattern = re.compile(r"(?<![\d.,:])(\d{1,2})[:.](\d{2})(?![.,:]?\d)")
+day_pattern = re.compile(r"\d{4}-(\d{2})-(\d{2})")
+scales = (1, 10 ** 3, 10 ** 6, 10 ** 9)
 sentence_end = re.compile(r"(?<=[.!?…])\s+")
 answering: set[int] = set()
 answering_lock = threading.Lock()
@@ -788,8 +794,11 @@ def perform(ctx: Ctx, conversation: int, found: Module, action: Action, call: di
             asking: dict[str, View]) -> dict:
     arguments = arguments_of(call)
     outcome = ctx.assistant.act(found.name, action.name, arguments)
-    asked = action.tool + ":" + str(outcome.result)
-    if outcome.status == "asking" and asked not in asking:
+    said = told(outcome)
+    asked = action.tool + ":" + json.dumps(arguments, ensure_ascii=False, sort_keys=True).lower()
+    if outcome.status == "asking":
+        if asked in asking or str(outcome.result) in [str(view.text) for view in asking.values()]:
+            return said
         forget_pending(ctx)
         key, title = uuid.uuid4().hex[:12], ctx.t(found.name + ":" + found.title)
         ctx.state.set(action_prefix + key, json.dumps({'module': found.name, 'action': action.name, 'tool': action.tool,
@@ -800,12 +809,12 @@ def perform(ctx: Ctx, conversation: int, found: Module, action: Action, call: di
         asking[asked] = View(text=str(outcome.result), heading=title, columns=2,
                              buttons=[Button(ctx.t("core:yes_button"), "confirm", key),
                                       Button(ctx.t("core:no_button"), "cancel", key)])
-    said = told(outcome)
-    if found.name == module.name and said['status'] == "done":
-        said['note'] = bare(ctx, "prompt.found")
     done.append((action.tool, arguments, said, call['id']))
     ctx.log("Action " + action.tool + " " + said['status'])
-    return said
+    if found.name != module.name or said['status'] != "done":
+        return said
+    notes = [bare(ctx, "prompt." + key) for key in (("found", "source") if action.name == "search" else ("source",))]
+    return said | {'note': ". ".join(notes)}
 
 
 def wired(call: dict) -> dict:
@@ -862,32 +871,59 @@ def discreet(thinking: str) -> str:
 
 
 def loops(said: dict, kind: str) -> bool:
-    text = said[kind]
-    least, size, times = loop_marks[kind]
-    return len(said['thinking']) > thinking_limit or (len(text) > least and text.count(text[-size:]) > times)
+    if len(said['thinking']) > thinking_limit:
+        return True
+    words = re.findall(r"\w+", said[kind].lower())
+    if len(words) < loop_least[kind]:
+        return False
+    runs = list(zip(*(words[start:] for start in range(loop_run))))
+    known = set(runs[:-loop_span])
+    return sum(run not in known for run in runs[-loop_span:]) <= loop_span * loop_new
 
 
 def unseen(answer: str, messages: list[dict], done: list[tuple]) -> bool:
     if not any(tool.startswith(module.name + "_") and said['status'] == "done" for tool, _, said, _ in done):
         return False
-    known = figures(json.dumps(messages, ensure_ascii=False, default=str), figure)
-    return any(not is_known(found, known) for found in figures(link_pattern.sub("", answer), lone_figure))
+    read, text = json.dumps(messages, ensure_ascii=False, default=str), link_pattern.sub("", answer)
+    known = {value for number in number_pattern.findall(read) for value in readings(number)}
+    days = {(int(day), int(month)) for month, day in day_pattern.findall(read)}
+    clocks = clocks_in(read)
+    return any(not is_known(number, known, days, clocks) for number in number_pattern.findall(text)
+               if re.search(r"[.,]", number)) or not clocks_in(text.replace(".", " ")) <= clocks
 
 
-def figures(text: str, pattern: re.Pattern) -> set[str]:
-    return {found.replace(",", ".") for found in pattern.findall(text)}
+def clocks_in(text: str) -> set[int]:
+    return {int(hour) % 12 * 60 + int(minute) for hour, minute in clock_pattern.findall(text)}
 
 
-def is_known(found: str, known: set[str]) -> bool:
-    if found in known or ":" in found:
-        return found in known
-    places = len(found.split(".")[1])
-    return any(abs(float(number) - float(found)) <= 10 ** -places for number in known if ":" not in number)
+def readings(number: str) -> set[float]:
+    parts = re.split(r"[.,]", re.sub(r"[^\d.,]", "", number))
+    whole, broken = float("".join(parts)), float("".join(parts[:-1]) + "." + parts[-1])
+    if len(parts) == 1:
+        return {whole}
+    return {broken} if len(parts[-1]) != 3 else {whole, broken} if len(parts) == 2 else {whole}
+
+
+def is_known(number: str, known: set[float], days: set[tuple[int, int]], clocks: set[int]) -> bool:
+    parts = re.split(r"[.,]", number)
+    is_day = len(parts) == 2 and parts[0].isdigit() and (int(parts[0]), int(parts[1])) in days
+    if is_day or clocks_in(number) & clocks:
+        return True
+    return any(abs(value / scale - found) <= 10 ** -len(parts[-1]) for found in readings(number) for value in known
+               for scale in scales)
 
 
 def without_questions(answer: str, questions: list[str]) -> str:
-    asked = {bare_line(line) for question in questions for line in question.split("\n")} - {""}
-    kept = [line for line in answer.split("\n") if bare_line(line) not in asked]
+    kept = answer.split("\n")
+    for question in questions:
+        asked = [bare_line(line) for line in question.split("\n")]
+        start = next((place for place, line in enumerate(kept) if bare_line(line) == asked[0]), None)
+        if start is None:
+            continue
+        end = start
+        while end < len(kept) and bare_line(kept[end]) in [*asked, ""]:
+            end += 1
+        kept[start:end] = [""]
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 
 
@@ -935,22 +971,23 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
         messages[spoken[0]]['content'] = whom(ctx) + messages[spoken[0]]['content']
         if attached:
             messages[spoken[-1]]['content'] = [{'type': "text", 'text': messages[spoken[-1]]['content']}] + attached
-    rounds, failures, done, asking = [{'thinking': "", 'answer': ""}], [], [], {}
+    rounds, failures, done, asking, first = [{'thinking': "", 'answer': ""}], [], [], {}, []
 
     def read() -> None:
-        is_waiting, is_refused, is_checked, is_stuck, repeated = False, False, False, False, 0
+        is_waiting, is_refused, is_stuck, repeated = False, False, False, 0
         try:
             for number in range(tool_rounds + 2):
                 calls: list[dict] = []
                 may_call, has_answer = number < tool_rounds and not is_waiting and not is_refused, False
-                is_looping = False
+                is_looping, written = False, {'thinking': "", 'answer': ""}
                 for kind, piece in stream(ctx, messages, thinks and not is_stuck, described):
                     latest = rounds[-1]
                     if isinstance(piece, list):
                         calls = [call for call in piece if call['name'] in tools]
                     elif kind != "tool":
                         latest[kind] += piece
-                        if loops(latest, kind):
+                        written[kind] += piece
+                        if loops(written, kind):
                             is_looping = True
                             break
                         has_answer = has_answer or (kind == "answer" and bool(piece.strip()))
@@ -961,16 +998,15 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
                 is_empty = not calls and not has_answer and not asking and not is_stuck
                 if is_looping or is_empty:
                     ctx.log("The model went in circles" if is_looping else "The model answered nothing")
-                    rounds[-1] = {'thinking': "", 'answer': ""}
                     if is_stuck:
                         return
-                    is_stuck = True
+                    rounds[-1], is_stuck = {'thinking': "", 'answer': ""}, True
                     continue
-                if not calls and may_call and not is_checked and unseen(rounds[-1]['answer'], messages, done):
-                    is_checked = True
+                if not calls and may_call and not first and unseen(rounds[-1]['answer'], messages, done):
+                    first.append(rounds[-1])
                     messages.extend([{'role': "assistant", 'content': rounds[-1]['answer'].strip()},
                                      {'role': "user", 'content': bare(ctx, "prompt.unseen")}])
-                    rounds[-1]['answer'] = ""
+                    rounds[-1] = {'thinking': "", 'answer': ""}
                     continue
                 if not calls or (not may_call and (has_answer or is_refused)):
                     return
@@ -989,6 +1025,10 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
                                 for call, result in zip(calls, results))
         except Exception as error:
             failures.append(error)
+        finally:
+            if first and (failures or not rounds[-1]['answer'].strip()):
+                rounds[-1] = first[0]
+                failures.clear()
 
     reader = threading.Thread(target=read, daemon=True)
     reader.start()
@@ -1028,7 +1068,7 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
                 finish(ctx, target, delivered(ctx, each['thinking'], each['answer']),
                        is_final=index == ending and not asking)
             elif target is not None:
-                finish(ctx, target, [ctx.t("empty")], is_final=index == ending and not asking)
+                finish(ctx, target, [ctx.t("confirm" if asking else "empty")], is_final=index == ending and not asking)
         ctx.log("Answered in conversation " + str(conversation))
     for view in asking.values():
         ctx.reply(view)
