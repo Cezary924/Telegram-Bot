@@ -992,7 +992,7 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
     tools = {action.tool: (found, action) for found, action in actions}
     described = tools_for(ctx, actions)
     rows, known = window(ctx, conversation), context_of(ctx)
-    contexts = {row['id']: row['context'] for row in rows}
+    contexts, began = {row['id']: row['context'] for row in rows}, ctx.state.get(window_key)
 
     def opened() -> list[dict]:
         if known != next((contexts[row['id']] for row in reversed(rows) if contexts[row['id']] is not None), ""):
@@ -1125,6 +1125,9 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
         remember_action(ctx, conversation, tool, arguments, said, called)
     if answers:
         remember(ctx, conversation, "assistant", "\n\n".join(answers))
+    if failures and isinstance(failures[0], TooLong) and not done:
+        ctx.db.execute("DELETE FROM " + table(ctx) + " WHERE id = ? AND user_id = ?;", (asked, ctx.user.id))
+        ctx.state.set(window_key, began)
     if failures:
         ctx.error("The language model did not answer - " + type(failures[0]).__name__, str(failures[0]))
         finish(ctx, live, [ctx.t("too_long" if isinstance(failures[0], TooLong) else "failed")], is_final=not asking)

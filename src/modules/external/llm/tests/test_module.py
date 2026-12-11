@@ -694,6 +694,31 @@ def test_a_message_too_long_for_the_model_says_so(chat, bot, model):
                             "a new conversation 💔"
 
 
+def test_a_message_too_long_for_the_model_leaves_the_conversation_as_it_was(chat, bot, model):
+    for text in ["a", "b", "c"]:
+        say(chat, text)
+    before, model.room = stored(chat), 0
+    say(chat, "far too long")
+    assert [len(asked) for asked in model.asked[3:]] == [7, 3, 1] and stored(chat) == before
+    model.room = None
+    say(chat, "d")
+    assert [one['content'] for one in model.asked[-1]] == ["a", "Hello there", "b", "Hello there", "c", "Hello there",
+                                                           "d"]
+
+
+def test_a_message_too_long_stays_once_something_was_done(chat, bot, model, monkeypatch):
+    model.script = [calls(("reminder_list", {}))]
+
+    def stream(*given):
+        yield from model.stream(*given)
+        model.room = 0
+
+    monkeypatch.setattr(llm, "stream", stream)
+    say(chat, "a")
+    assert [role for _, role, _ in stored(chat)] == ["user", "action"]
+    assert bot.last.text.startswith("This is too much text at once")
+
+
 def test_an_answer_already_begun_is_not_asked_for_again(chat, bot, model, monkeypatch):
     say(chat, "a")
     asked = []
