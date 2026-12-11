@@ -15,6 +15,7 @@ thinking: Thinking
 reasoning: Reasoning
 busy: I am still answering your previous message, please wait a moment
 failed: The language model did not answer
+too_long: This is too much text at once for the language model, shorten the message or start a new conversation
 empty: The language model returned nothing
 not_configured: The language model is not set up
 settings_button: Settings

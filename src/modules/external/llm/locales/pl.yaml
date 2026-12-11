@@ -15,6 +15,7 @@ thinking: Myślę
 reasoning: Rozumowanie
 busy: Jeszcze odpowiadam na poprzednią wiadomość, chwilkę
 failed: Model językowy nie odpowiedział
+too_long: To za dużo tekstu naraz dla modelu językowego, skróć wiadomość albo zacznij nową rozmowę
 empty: Model językowy nic nie zwrócił
 not_configured: Model językowy nie jest skonfigurowany
 settings_button: Ustawienia

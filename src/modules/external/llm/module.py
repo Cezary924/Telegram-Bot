@@ -31,7 +31,7 @@ module = Module(name="llm", place=20, is_guarded=True, is_assistant=True,
                 endings={'how': "😊", 'fresh_done': "✅", 'failed': "💔", 'empty': "🤷", 'not_configured': "🔧",
                          'busy': "⏳", 'resumed': "✅", 'deleted': "✅", 'wiped': "✅", 'gone': "💔",
                          'too_big': "📦", 'unreadable': "💔", 'unsupported': "🤷", 'confirm': "👇",
-                         'cancelled': "❌"})
+                         'cancelled': "❌", 'too_long': "💔"})
 
 priority = -100
 continue_within = 15 * 60
@@ -142,6 +142,8 @@ named_day = re.compile(r"(?=\b(\d{1,2})(?:st|nd|rd|th|\.)?\s+([^\W\d_]{3})|\b([^
 month_names = ("sty jan", "lut feb", "mar", "kwi apr", "maj may", "cze jun", "lip jul", "sie aug", "wrz sep", "paź oct",
                "lis nov", "gru dec")
 scales = (1, 10 ** 3, 10 ** 6, 10 ** 9)
+overflow_pattern = re.compile(r"prompt is too long|maximum context|too many tokens|n_ctx|exceed\w*[^.]*\bcontext"
+                              r"|context[ _](?:length|size|window)", re.IGNORECASE)
 sentence_end = re.compile(r"(?<=[.!?…])\s+")
 answering: set[int] = set()
 answering_lock = threading.Lock()
@@ -442,6 +444,18 @@ def reading(event: dict) -> dict:
     return {key: value for key, value in found.items() if value is not None}
 
 
+class ModelError(ValueError):
+    pass
+
+
+class TooLong(ModelError):
+    pass
+
+
+def problem_of(said: str) -> ModelError:
+    return (TooLong if overflow_pattern.search(said) else ModelError)(said[:note_size])
+
+
 def stream(ctx: Ctx, messages: list[dict], thinking: bool,
            tools: list[dict] | None = None) -> Iterator[tuple[str, str | list[dict]]]:
     headers = {'Extra-Usage': "true"}
@@ -457,6 +471,8 @@ def stream(ctx: Ctx, messages: list[dict], thinking: bool,
     calls: dict[int, dict] = {}
     finished, read = "", {}
     with requests.post(url, json=payload, headers=headers, stream=True, timeout=timeouts) as response:
+        if response.status_code in (400, 413) and overflow_pattern.search(response.text):
+            raise problem_of(response.text)
         response.raise_for_status()
         for raw in response.iter_lines():
             line = raw.decode("utf-8", "replace")
@@ -466,6 +482,8 @@ def stream(ctx: Ctx, messages: list[dict], thinking: bool,
             if data == "[DONE]":
                 break
             event = json.loads(data)
+            if event.get('error'):
+                raise problem_of(json.dumps(event['error'], ensure_ascii=False))
             read |= reading(event)
             first = (event.get('choices') or [{}])[0]
             delta = first.get('delta') or {}
@@ -974,19 +992,49 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
     tools = {action.tool: (found, action) for found, action in actions}
     described = tools_for(ctx, actions)
     rows, known = window(ctx, conversation), context_of(ctx)
-    contexts = {}
-    if known != next((row['context'] for row in reversed(rows) if row['context'] is not None), ""):
-        ctx.db.execute("INSERT INTO " + contexts_table(ctx) + " (message_id, content) VALUES (?, ?);", (asked, known))
-        contexts[asked] = known
-    messages: list[dict] = [{'role': "system", 'content': prompt(ctx, actions)}] + \
-        [message for row in rows for message in replayed(ctx, row, contexts.get(row['id'], row['context']))]
+    contexts = {row['id']: row['context'] for row in rows}
+
+    def opened() -> list[dict]:
+        if known != next((contexts[row['id']] for row in reversed(rows) if contexts[row['id']] is not None), ""):
+            ctx.db.execute("INSERT INTO " + contexts_table(ctx) + " (message_id, content) VALUES (?, ?);",
+                           (asked, known))
+            contexts[asked] = known
+        history = [message for row in rows for message in replayed(ctx, row, contexts[row['id']])]
+        spoken = [message for message in history if message['role'] == "user"]
+        if spoken:
+            spoken[0]['content'] = whom(ctx) + spoken[0]['content']
+            if attached:
+                spoken[-1]['content'] = [{'type': "text", 'text': spoken[-1]['content']}] + attached
+        return history
+
+    system, past = {'role': "system", 'content': prompt(ctx, actions)}, opened()
+    messages: list[dict] = [system, *past]
     thinks = is_thinking(ctx)
-    spoken = [index for index, each in enumerate(messages) if each['role'] == "user"]
-    if spoken:
-        messages[spoken[0]]['content'] = whom(ctx) + messages[spoken[0]]['content']
-        if attached:
-            messages[spoken[-1]]['content'] = [{'type': "text", 'text': messages[spoken[-1]]['content']}] + attached
     rounds, failures, done, asking, first = [{'thinking': "", 'answer': ""}], [], [], {}, []
+
+    def is_shortened() -> bool:
+        turns = [index for index, row in enumerate(rows) if index and row['role'] == "user"]
+        if not turns:
+            return False
+        del rows[:next((index for index in turns if index >= len(rows) // 2), turns[-1])]
+        ctx.state.set(window_key, str(conversation) + ":" + str(rows[0]['id']))
+        ctx.log("The history was shortened to " + str(len(rows)))
+        fresher = opened()
+        messages[1:1 + len(past)] = fresher
+        past[:] = fresher
+        return True
+
+    def spoken_by_model(thinking: bool) -> Iterator[tuple[str, str | list[dict]]]:
+        while True:
+            has_begun = False
+            try:
+                for heard_now in stream(ctx, messages, thinking, described):
+                    has_begun = True
+                    yield heard_now
+                return
+            except TooLong:
+                if has_begun or not is_shortened():
+                    raise
 
     def read() -> None:
         is_waiting, is_refused, is_stuck, repeated = False, False, False, 0
@@ -995,7 +1043,7 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
                 calls: list[dict] = []
                 may_call, has_answer = number < tool_rounds and not is_waiting and not is_refused, False
                 is_looping, written = False, {'thinking': "", 'answer': ""}
-                for kind, piece in stream(ctx, messages, thinks and not is_stuck, described):
+                for kind, piece in spoken_by_model(thinks and not is_stuck):
                     latest = rounds[-1]
                     if isinstance(piece, list):
                         calls = [call for call in piece if call['name'] in tools]
@@ -1079,7 +1127,7 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
         remember(ctx, conversation, "assistant", "\n\n".join(answers))
     if failures:
         ctx.error("The language model did not answer - " + type(failures[0]).__name__, str(failures[0]))
-        finish(ctx, live, [ctx.t("failed")], is_final=not asking)
+        finish(ctx, live, [ctx.t("too_long" if isinstance(failures[0], TooLong) else "failed")], is_final=not asking)
     elif not answers:
         finish(ctx, live, [ctx.t("confirm" if asking else "empty")], is_final=not asking)
     else:

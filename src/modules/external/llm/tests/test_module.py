@@ -57,6 +57,7 @@ class Model:
         self.answer: list[tuple] = [("answer", "Hello there")]
         self.script: list[list[tuple]] = []
         self.error: Exception | None = None
+        self.room: int | None = None
 
     def stream(self, _ctx, messages, thinking, tools=None):
         self.systems += [one['content'] for one in messages if one['role'] == "system"]
@@ -68,6 +69,8 @@ class Model:
         self.thinking.append(thinking)
         if self.error is not None:
             raise self.error
+        if self.room is not None and len(self.asked[-1]) > self.room:
+            raise llm.TooLong("Prompt is too long")
         yield from self.script.pop(0) if self.script else self.answer
 
 
@@ -625,6 +628,86 @@ def test_a_resumed_conversation_gets_its_own_window(chat, bot, model, monkeypatc
     assert [one['content'] for one in model.asked[-1]] == ["c" * 10, "Hello there", "d" * 10]
 
 
+def test_a_history_too_long_for_the_model_is_shortened(chat, bot, model, capsys):
+    for text in ["a", "b", "c"]:
+        say(chat, text)
+    model.room = 4
+    say(chat, "d")
+    assert [[one['content'] for one in asked] for asked in model.asked[3:]] == [
+        ["a", "Hello there", "b", "Hello there", "c", "Hello there", "d"], ["c", "Hello there", "d"]]
+    assert model.raw[-1][0]['role'] == "system" and model.users[-1] == model.users[0]
+    assert bot.last.text == "Hello there"
+    assert "The history was shortened to 3: First (1)." in printed(capsys)
+    model.room = None
+    say(chat, "e")
+    assert [one['content'] for one in model.asked[-1]] == ["c", "Hello there", "d", "Hello there", "e"]
+
+
+def test_the_history_is_shortened_until_it_fits(chat, bot, model):
+    for text in ["a", "b", "c"]:
+        say(chat, text)
+    model.room = 1
+    say(chat, "d")
+    assert [len(asked) for asked in model.asked[3:]] == [7, 3, 1]
+    assert bot.last.text == "Hello there"
+
+
+def test_what_the_tools_said_stays_when_the_history_is_shortened(chat, bot, model):
+    say(chat, "a")
+    model.script, model.room = [calls(("reminder_list", {})), [("answer", "Nothing set")]], 3
+    say(chat, "b")
+    assert [one['role'] for one in model.asked[-1]] == ["user", "assistant", "tool"]
+    assert model.asked[-1][0]['content'] == "b" and bot.last.text == "Nothing set"
+
+
+def test_what_the_tools_said_stays_when_the_history_is_shortened_twice(chat, bot, model, monkeypatch):
+    for text in ["a", "b", "c"]:
+        say(chat, text)
+    model.script = [calls(("reminder_list", {})), [("answer", "Nothing set")]]
+
+    def stream(*given):
+        yield from model.stream(*given)
+        model.room = 3
+
+    monkeypatch.setattr(llm, "stream", stream)
+    say(chat, "d")
+    assert [len(asked) for asked in model.asked[3:]] == [7, 9, 5, 3]
+    assert [one['role'] for one in model.asked[-1]] == ["user", "assistant", "tool"]
+
+
+def test_the_context_comes_again_when_its_message_is_cut_off(chat, bot, model):
+    add_reminder(model)
+    say(chat, "remind me")
+    press(chat, "llm:confirm:" + pending_key(chat))
+    say(chat, "a")
+    say(chat, "b")
+    model.room = 1
+    say(chat, "c")
+    assert len(model.asked[-1]) == 1 and "The next reminders" in model.contexts[-1][-1]
+
+
+def test_a_message_too_long_for_the_model_says_so(chat, bot, model):
+    model.room = 0
+    say(chat, "a")
+    assert len(model.asked) == 1
+    assert bot.last.text == "This is too much text at once for the language model, shorten the message or start " \
+                            "a new conversation 💔"
+
+
+def test_an_answer_already_begun_is_not_asked_for_again(chat, bot, model, monkeypatch):
+    say(chat, "a")
+    asked = []
+
+    def stream(_ctx, messages, *_):
+        asked.append(messages)
+        yield "answer", "Half"
+        raise llm.TooLong("Prompt is too long")
+
+    monkeypatch.setattr(llm, "stream", stream)
+    say(chat, "b")
+    assert len(asked) == 1 and bot.last.text.startswith("This is too much text at once")
+
+
 def prefix_kept(before: list[dict], after: list[dict]) -> bool:
     return after[:len(before)] == before
 
@@ -934,8 +1017,8 @@ def test_a_conversation_counts_from_its_last_message(chat, bot, model):
 # ----- the wire -----
 
 class Response:
-    def __init__(self, lines: list[str]):
-        self.lines = lines
+    def __init__(self, lines: list[str], status: int = 200):
+        self.lines, self.status_code, self.text = lines, status, "\n".join(lines)
 
     def __enter__(self):
         return self
@@ -944,7 +1027,8 @@ class Response:
         return False
 
     def raise_for_status(self):
-        pass
+        if self.status_code >= 400:
+            raise requests.HTTPError(str(self.status_code))
 
     def iter_lines(self):
         return iter(line.encode("utf-8") for line in self.lines)
@@ -1214,6 +1298,27 @@ def test_a_broken_line_from_the_server_counts_as_no_answer(chat, bot, monkeypatc
                         lambda *_args, **_values: Response(["data: {not json"]))
     say(chat, "hello")
     assert bot.last.text == "The language model did not answer 💔"
+
+
+@pytest.mark.parametrize("error, kind", [
+    ('{"message":"Prompt is too long: 9020 tokens > 8192 maximum context length"}', llm.TooLong),
+    ('{"code":"context_length_exceeded","message":"Too much"}', llm.TooLong),
+    ('"the request exceeds the available context size"', llm.TooLong),
+    ('{"message":"The model crashed"}', llm.ModelError)])
+def test_an_error_inside_the_stream_is_raised(chat, monkeypatch, error, kind):
+    with pytest.raises(llm.ModelError) as caught:
+        wire(chat, monkeypatch, ["event: error", 'data: {"error":' + error + "}"])
+    assert type(caught.value) is kind and json.loads(str(caught.value)) == json.loads(error)
+
+
+@pytest.mark.parametrize("text, kind", [
+    ('{"error":{"message":"the request exceeds the available context size"}}', llm.TooLong),
+    ('{"error":{"message":"Unknown model"}}', requests.HTTPError)])
+def test_a_refused_request_tells_a_long_prompt_from_the_rest(chat, monkeypatch, text, kind):
+    monkeypatch.setattr("modules.external.llm.module.requests.post", lambda *_args, **_values: Response([text], 400))
+    ctx = Ctx(chat.services, chat.registry.get("llm"), User(1, "First", "Last", "username", Role.GUEST, "en", True))
+    with pytest.raises(kind):
+        list(real_stream(ctx, [{'role': "user", 'content': "hi"}], False))
 
 
 def test_our_tool_calls_are_gathered_when_the_round_ends_for_them(chat, monkeypatch):
