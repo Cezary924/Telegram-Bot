@@ -1050,11 +1050,62 @@ song = "\n\n".join(" ".join("verse" + str(verse) + "word" + str(word) for word i
                    "\n\nRoll the wagon, roll it slow, down the river road we go" for verse in range(20))
 
 
-@pytest.mark.parametrize("text", [long_json, hours, song])
+code = "\n".join("value" + str(line) + " = read(source, name=" + str(line * 7) + ", size=limit)" for line in range(70))
+week = "\n".join(day + " - run at an easy pace for half an hour and stretch well"
+                 for day in ("Monday", "Wednesday", "Friday", "Sunday"))
+plan = "\n\n".join("Week " + str(number) + "\n" + week for number in range(1, 13))
+compared = "Before:\n" + code + "\nAfter:\n" + code + "\nclose()"
+
+
+@pytest.mark.parametrize("text", [long_json, hours, song, plan, compared])
 def test_a_long_answer_with_repeated_parts_is_not_cut(chat, model, text):
     model.answer = [("answer", line + "\n") for line in text.split("\n")]
     say(chat, "write it")
     assert len(model.asked) == 1 and stored(chat)[-1][2] == text
+
+
+@pytest.mark.parametrize("piece", ["\n", "| - ", "😀", "haha", "0.333", "The weather changes, so I search. ",
+                                   " ".join("word" + str(number) for number in range(250)) + " "])
+def test_every_kind_of_loop_is_noticed(chat, monkeypatch, piece):
+    read = []
+
+    def endless(*_):
+        for _ in range(40000 // len(piece)):
+            read.append(piece)
+            yield "answer", piece
+
+    monkeypatch.setattr(llm, "stream", endless)
+    say(chat, "hi")
+    assert sum(map(len, read)) < 2 * 12000
+
+
+def test_an_answer_without_an_end_is_cut(chat, model, monkeypatch):
+    monkeypatch.setattr(llm, "answer_limit", 1000)
+    model.answer = [("answer", "word" + str(number) + " ") for number in range(1000)]
+    say(chat, "hi")
+    assert len(model.asked) == 1 and 1000 < len(stored(chat)[-1][2]) < 1020 and stored(chat)[-1][2].endswith("…")
+
+
+def test_the_first_answer_stays_when_the_correction_goes_in_circles(chat, bot, model, web):
+    circles = [("answer", "The weather changes, so I search. ")] * 500
+    model.script = [calls(("llm_search", {'query': "rate"})), [("answer", "It is 4.32.")], circles, circles]
+    say(chat, "the rate?")
+    assert bot.last.text == "It is 4.32." and stored(chat)[-1][2] == "It is 4.32."
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_all_the_repeated_questions_are_left_out(chat, bot, monkeypatch, step):
+    wanted = [("reminder_add", {'content': "Bread", 'date': tomorrow()}),
+              ("reminder_add", {'content': "Call mum", 'date': tomorrow()})]
+
+    def stream(_ctx, messages, *_):
+        asked = [json.loads(one['content'])['summary'] for one in messages if one['role'] == "tool"]
+        yield from [("answer", "Sure!\n\n" + "\n\n".join(asked[::step]))] if asked \
+            else calls(*wanted)
+
+    monkeypatch.setattr(llm, "stream", stream)
+    say(chat, "remind me of both")
+    assert stored(chat)[-1][2] == "Sure!" and len([one for one in bot.sent if one.buttons]) == 2
 
 
 def test_thinking_without_an_end_is_cut(chat, bot, model, monkeypatch):
@@ -1890,7 +1941,9 @@ def test_a_number_nobody_has_read_is_sent_back_once(chat, bot, model, web):
     ("news", "See https://example.com/4.32"), ("18.00", "At 18:00."), ("7:30 pm", "O 19:30."), ("08:00", "At 8:00."),
     ("18:00", "O 18.00."), ("on 2026-03-09", "Dnia 9.03."), ("1234", "It has 1.234 rooms."),
     ("1,234.56", "Kosztuje 1 234,56 zł."), ("1 234,56", "It costs 1,234.56."), ("38036118", "38.04 million people."),
-    ("3-1", "It ended 3:1.")])
+    ("3-1", "It ended 3:1."), ("13.12.2026", "Dnia 13.12."), ("14 grudnia 2031", "Dnia 14.12."),
+    ("December 14, 2031", "On 14.12."), ("9 am - 5 pm", "Otwarte 9:00-17:00."), ("w godz. 8-16", "Od 8:00 do 16:00."),
+    ("2031-12-14T18:05:00+01:00", "O 18:05."), ("25-20", "Set 25:20."), ("3.13.1", "Python 3.13.")])
 def test_numbers_written_another_way_pass(chat, model, web, read, answer):
     model.script = [calls(("llm_search", {'query': "rate"})), [("answer", answer)]]
     say(chat, "is it " + read + "?")
@@ -1898,7 +1951,8 @@ def test_numbers_written_another_way_pass(chat, model, web, read, answer):
 
 
 @pytest.mark.parametrize("read, answer", [("18:00", "At 19:15."), ("4.2537", "It is 4.74."), ("1234", "It is 1.235."),
-                                          ("38036118", "39.04 million people.")])
+                                          ("38036118", "39.04 million people."),
+                                          ("14 grudnia 2031", "Dnia 14.11."), ("9 am", "At 10:00.")])
 def test_numbers_nobody_wrote_are_sent_back(chat, model, web, read, answer):
     model.script = [calls(("llm_search", {'query': "rate"}))] + [[("answer", answer)]] * 4
     say(chat, "is it " + read + "?")

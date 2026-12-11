@@ -9,6 +9,7 @@ import subprocess
 import threading
 import time
 import uuid
+from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
@@ -102,7 +103,12 @@ thinking_limit = 20000
 loop_least = {'thinking': 400, 'answer': 600}
 loop_span = 200
 loop_run = 6
-loop_new = 0.1
+loop_times = 3
+loop_new = 2
+loop_check = 200
+few_size = 600
+few_signs = 8
+answer_limit = 20000
 on_mark = "✅ "
 off_mark = "⬜ "
 weekdays = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
@@ -129,8 +135,12 @@ private_pattern = re.compile("|".join([
     r"\btylko dla mnie\b", r"\bnazw\w* narzędzi"]), re.IGNORECASE)
 number_pattern = re.compile(r"(?<![\d.,:])(?:\d{1,3}(?:[ \u00a0\u202f.,]\d{3})+(?:[.,]\d+)?|\d+(?:[.,]\d+)?)"
                             r"(?![.,:]?\d)")
-clock_pattern = re.compile(r"(?<![\d.,:])(\d{1,2})[:.](\d{2})(?![.,:]?\d)")
+clock_pattern = re.compile(r"(?<![\d.,:])(\d{1,2})[:.](\d{2})(?::\d{2}(?:\.\d+)?)?(?![.,:]?\d)")
 day_pattern = re.compile(r"\d{4}-(\d{2})-(\d{2})")
+opening_pattern = re.compile(r"(?<![\d.])\d+\.\d+(?=\.\d)")
+named_day = re.compile(r"(?=\b(\d{1,2})(?:st|nd|rd|th|\.)?\s+([^\W\d_]{3})|\b([^\W\d_]{3})[^\W\d_]*\.?\s+(\d{1,2})\b)")
+month_names = ("sty jan", "lut feb", "mar", "kwi apr", "maj may", "cze jun", "lip jul", "sie aug", "wrz sep", "paź oct",
+               "lis nov", "gru dec")
 scales = (1, 10 ** 3, 10 ** 6, 10 ** 9)
 sentence_end = re.compile(r"(?<=[.!?…])\s+")
 answering: set[int] = set()
@@ -871,14 +881,15 @@ def discreet(thinking: str) -> str:
 
 
 def loops(said: dict, kind: str) -> bool:
-    if len(said['thinking']) > thinking_limit:
+    text = said[kind]
+    if len(said['thinking']) > thinking_limit or (len(text) > few_size and len(set(text[-few_size:])) < few_signs):
         return True
-    words = re.findall(r"\w+", said[kind].lower())
+    words = re.findall(r"\w+", text.lower())
     if len(words) < loop_least[kind]:
         return False
     runs = list(zip(*(words[start:] for start in range(loop_run))))
-    known = set(runs[:-loop_span])
-    return sum(run not in known for run in runs[-loop_span:]) <= loop_span * loop_new
+    counted = Counter(runs[:-loop_span])
+    return sum(counted[run] < loop_times for run in runs[-loop_span:]) <= loop_new
 
 
 def unseen(answer: str, messages: list[dict], done: list[tuple]) -> bool:
@@ -886,10 +897,18 @@ def unseen(answer: str, messages: list[dict], done: list[tuple]) -> bool:
         return False
     read, text = json.dumps(messages, ensure_ascii=False, default=str), link_pattern.sub("", answer)
     known = {value for number in number_pattern.findall(read) for value in readings(number)}
-    days = {(int(day), int(month)) for month, day in day_pattern.findall(read)}
-    clocks = clocks_in(read)
+    known |= {float(number) for number in opening_pattern.findall(read)}
+    days = {(int(day), int(month)) for month, day in day_pattern.findall(read)} | named_days(read)
+    clocks = clocks_in(read) | clocks_in(re.sub(r"\s?[-–]\s?", ":", read)) | \
+        {hour % 12 * 60 for hour in range(24) if hour in known}
     return any(not is_known(number, known, days, clocks) for number in number_pattern.findall(text)
                if re.search(r"[.,]", number)) or not clocks_in(text.replace(".", " ")) <= clocks
+
+
+def named_days(text: str) -> set[tuple[int, int]]:
+    found = [(day or later, (name or earlier).lower()) for day, name, earlier, later in named_day.findall(text)]
+    return {(int(day), month) for day, name in found for month, names in enumerate(month_names, 1)
+            if name in names.split()}
 
 
 def clocks_in(text: str) -> set[int]:
@@ -914,16 +933,12 @@ def is_known(number: str, known: set[float], days: set[tuple[int, int]], clocks:
 
 
 def without_questions(answer: str, questions: list[str]) -> str:
-    kept = answer.split("\n")
-    for question in questions:
-        asked = [bare_line(line) for line in question.split("\n")]
-        start = next((place for place, line in enumerate(kept) if bare_line(line) == asked[0]), None)
-        if start is None:
-            continue
-        end = start
-        while end < len(kept) and bare_line(kept[end]) in [*asked, ""]:
-            end += 1
-        kept[start:end] = [""]
+    asked = [[bare_line(line) for line in question.split("\n")] for question in questions]
+    starts, known = {lines[0] for lines in asked}, {line for lines in asked for line in lines} | {""}
+    kept, is_asking = [], False
+    for line in answer.split("\n"):
+        is_asking = bare_line(line) in (known if is_asking else starts)
+        kept.append("" if is_asking else line)
     return re.sub(r"\n{3,}", "\n\n", "\n".join(kept)).strip()
 
 
@@ -987,10 +1002,15 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
                     elif kind != "tool":
                         latest[kind] += piece
                         written[kind] += piece
-                        if loops(written, kind):
+                        size = len(written[kind])
+                        if size // loop_check > (size - len(piece)) // loop_check and loops(written, kind):
                             is_looping = True
                             break
                         has_answer = has_answer or (kind == "answer" and bool(piece.strip()))
+                        if len(written['answer']) > answer_limit:
+                            ctx.log("The answer was cut")
+                            latest['answer'] += "…"
+                            break
                     elif latest['answer'].strip():
                         rounds.append({'thinking': "", 'answer': ""})
                     elif latest['thinking'].strip() and not latest['thinking'].endswith("\n\n"):
@@ -999,6 +1019,8 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
                 if is_looping or is_empty:
                     ctx.log("The model went in circles" if is_looping else "The model answered nothing")
                     if is_stuck:
+                        if first:
+                            rounds[-1] = {'thinking': "", 'answer': ""}
                         return
                     rounds[-1], is_stuck = {'thinking': "", 'answer': ""}, True
                     continue
@@ -1027,6 +1049,7 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
             failures.append(error)
         finally:
             if first and (failures or not rounds[-1]['answer'].strip()):
+                ctx.log("The first answer stays" + "".join(" - " + type(error).__name__ for error in failures))
                 rounds[-1] = first[0]
                 failures.clear()
 
