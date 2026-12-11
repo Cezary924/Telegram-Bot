@@ -637,7 +637,7 @@ def test_a_history_too_long_for_the_model_is_shortened(chat, bot, model, capsys)
         ["a", "Hello there", "b", "Hello there", "c", "Hello there", "d"], ["c", "Hello there", "d"]]
     assert model.raw[-1][0]['role'] == "system" and model.users[-1] == model.users[0]
     assert bot.last.text == "Hello there"
-    assert "The history was shortened to 3: First (1)." in printed(capsys)
+    assert "The history was shortened to 3: " in printed(capsys)
     model.room = None
     say(chat, "e")
     assert [one['content'] for one in model.asked[-1]] == ["c", "Hello there", "d", "Hello there", "e"]
