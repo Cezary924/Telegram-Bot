@@ -51,6 +51,10 @@ conversation_key = "conversation"
 window_key = "window"
 last_key = "last_at"
 work_key = "work"
+turn_key = "turn"
+said_key = "said"
+said_size = 10000
+held_key = "held"
 thinking_key = "thinking"
 pending_prefix = "pending."
 page_size = 8
@@ -165,6 +169,7 @@ def fresh(ctx: Ctx) -> int:
     row = ctx.db.query_one("SELECT MAX(conversation) AS top FROM " + table(ctx) + " WHERE user_id = ?;",
                            (ctx.user.id,))
     number = max(current(ctx), (row['top'] if row is not None else None) or 0) + 1
+    ctx.state.delete(said_key)
     ctx.state.set(conversation_key, str(number))
     ctx.state.set(last_key, datetime.now().isoformat(timespec="seconds"))
     return number
@@ -185,6 +190,43 @@ def keep_open(ctx: Ctx, title: str, conversation: int | None = None) -> int:
 @module.expose("conversation")
 def conversation_now(ctx: Ctx) -> int:
     return current(ctx)
+
+
+@module.expose("turn")
+def turn_of(ctx: Ctx) -> str:
+    return ctx.state.get(turn_key) or ""
+
+
+@module.expose("said")
+def said_by_person(ctx: Ctx) -> str:
+    return ctx.state.get(said_key) or ""
+
+
+def held(ctx: Ctx) -> dict:
+    kept = json.loads(ctx.state.get(held_key) or "{}")
+    is_fresh = kept.get('at', "") > (datetime.now() - timedelta(seconds=work_continue_within)).isoformat()
+    return kept if is_fresh else {'items': [], 'words': []}
+
+
+def hold(ctx: Ctx, items: list[dict], words: list[str]) -> None:
+    kept, moment = held(ctx), datetime.now().isoformat(timespec="seconds")
+    ctx.state.set(held_key, json.dumps({'items': kept['items'] + items, 'words': kept['words'] + words, 'at': moment},
+                                       ensure_ascii=False))
+    ctx.state.set(last_key, moment)
+
+
+@module.expose("held_words")
+def held_words(ctx: Ctx) -> str:
+    return "\n".join(held(ctx)['words'])
+
+
+@module.expose("go_on", is_writing=True)
+def go_on(ctx: Ctx, words: str) -> None:
+    kept = held(ctx)
+    ctx.state.delete(held_key)
+    problem = answer_in(ctx, current(ctx), kept['items'] + [{'kind': "text", 'text': words}], kept['words'])
+    if problem is not None:
+        ctx.reply(problem)
 
 
 def work_title(ctx: Ctx) -> str:
@@ -273,6 +315,10 @@ class TooBig(Exception):
 
 
 class Unsupported(Exception):
+    pass
+
+
+class Refused(Exception):
     pass
 
 
@@ -376,7 +422,7 @@ def picture_part(data: bytes, mime: str) -> dict:
     return {'type': "image_url", 'image_url': {'url': "data:" + mime + ";base64," + base64.b64encode(data).decode()}}
 
 
-def parts_for(ctx: Ctx, item: dict) -> tuple[str, list[dict]]:
+def parts_for(ctx: Ctx, item: dict, showing: dict[str, View | Callable]) -> tuple[str, list[dict]]:
     kind, what = item['kind'], family(item)
     if what == "words":
         return note(ctx, item), []
@@ -384,6 +430,14 @@ def parts_for(ctx: Ctx, item: dict) -> tuple[str, list[dict]]:
         raise Unsupported(item['mime'])
     if item.get('size', 0) > ctx.download_limit:
         raise TooBig(kind)
+    reader = ctx.assistant.reader(item.get('name', "")) if what == "file" else None
+    if reader is not None and is_open(ctx, reader.name):
+        outcome = ctx.assistant.read(item['name'], item['file_id'])
+        if outcome.status != "done":
+            raise Refused(str(outcome.result))
+        if outcome.view is not None:
+            showing[reader.name] = outcome.view
+        return note(ctx, item, body=plain(str(outcome.result))), []
     data = ctx.download(item['file_id'])
     if data is None:
         raise Unreadable("Telegram gave no file")
@@ -1020,35 +1074,50 @@ def finish(ctx: Ctx, live: int | None, parts: list[str], is_final: bool = True) 
         ctx.reply_live(part, is_silent=not is_final or number < len(parts))
 
 
-def answer_in(ctx: Ctx, conversation: int, items: list[dict]) -> View | None:
+def answer_in(ctx: Ctx, conversation: int, items: list[dict], words: list[str] | None = None) -> View | None:
     with answering_lock:
         if ctx.user.id in answering:
             return View(text=ctx.t("busy"))
         answering.add(ctx.user.id)
     try:
-        answered = respond(ctx, conversation, items)
+        answered = respond(ctx, conversation, items,
+                           [item['text'] for item in items if item['text']] if words is None else words)
     finally:
         with answering_lock:
             answering.discard(ctx.user.id)
-    if answered is not None and any(parts for _, _, parts in answered[1]):
-        asked, prepared = answered
+    if answered is None:
+        return None
+    asked, prepared = answered
+    if any(parts for _, _, parts in prepared):
         texts = [note(ctx, item, describe(ctx, item, parts)) if parts else text for item, text, parts in prepared]
         ctx.db.execute("UPDATE " + table(ctx) + " SET content = ? WHERE id = ? AND user_id = ?;",
                        ("\n".join(texts), asked, ctx.user.id))
     return None
 
 
-def respond(ctx: Ctx, conversation: int, items: list[dict]) -> tuple[int, list[tuple[dict, str, list[dict]]]] | None:
+def respond(ctx: Ctx, conversation: int, items: list[dict],
+            words: list[str]) -> tuple[int, list[tuple[dict, str, list[dict]]]] | None:
     live = ctx.reply_live(live_text(ctx, "", "", 0), is_silent=True)
+    showing: dict[str, View | Callable] = {}
     try:
-        prepared = [(item, *parts_for(ctx, item)) for item in items]
-    except (TooBig, Unsupported, Unreadable) as error:
-        problem = "too_big" if isinstance(error, TooBig) else \
-            "unsupported" if isinstance(error, Unsupported) else "unreadable"
+        prepared = [(item, *parts_for(ctx, item, showing)) for item in items]
+    except (TooBig, Unsupported, Unreadable, Refused) as error:
+        problem = str(error) if isinstance(error, Refused) else \
+            ctx.t("too_big" if isinstance(error, TooBig) else
+                  "unsupported" if isinstance(error, Unsupported) else "unreadable")
         ctx.error("Could not take a " + items[0]['kind'] + " - " + type(error).__name__, str(error))
-        finish(ctx, live, [ctx.t(problem)])
+        finish(ctx, live, [problem])
+        return None
+    if showing:
+        hold(ctx, [item if parts else {'kind': "text", 'text': text} for item, text, parts in prepared], words)
+        if live is not None:
+            ctx.remove(live)
+        for name, view in showing.items():
+            ctx.assistant.show(name, view)
         return None
     asked = remember(ctx, conversation, "user", "\n".join(text for _, text, _ in prepared))
+    ctx.state.set(turn_key, str(asked))
+    ctx.state.set(said_key, "\n".join([said_by_person(ctx)] + words)[-said_size:])
     remember_seen(ctx, links_in("\n".join(item['text'] for item in items)))
     ctx.state.set(last_key, datetime.now().isoformat(timespec="seconds"))
     talk(ctx, conversation, asked, live, [part for _, _, parts in prepared for part in parts])

@@ -2007,8 +2007,22 @@ def notes(chat):
     def sure(_ctx) -> Outcome:
         return Outcome.ask("Sure?", lambda: "Did it", view=lambda ctx: View("After " + str(ctx.user.id), heading=None))
 
+    @found.callback("chosen", is_background=True)
+    def chosen(ctx) -> None:
+        ctx.ask("llm", "go_on", ctx.ask("llm", "held_words") + " - work on it")
+
+    @found.file(".note")
+    def read(_ctx, name: str, file_id: str) -> Outcome:
+        if file_id == "which":
+            return Outcome.done("Note", view=View("Which one?", heading=None, buttons=[Button("This", "chosen")]))
+        return Outcome.refused("No <b>notes</b>") if file_id == "bad" else Outcome.done("Note &lt;1&gt; of " + name)
+
     chat.registry.add(found)
     return chat
+
+
+def note_file(file_id: str) -> dict:
+    return {'document': {'file_id': file_id, 'file_unique_id': file_id, 'file_name': "a.note", 'file_size': 9}}
 
 
 def test_steps_of_longer_work_do_not_use_up_the_rounds(notes, model):
@@ -2032,6 +2046,44 @@ def test_a_thing_shown_without_a_word_is_answer_enough(notes, bot, model):
     model.script = [calls(("notes_show", {})), []]
     say(notes, "show me")
     assert answers(bot) == ["Look"]
+
+
+def test_a_file_another_module_reads_comes_as_its_words(notes, bot, model):
+    send(notes, note_file("good"), "read it")
+    assert model.asked[0][-1]['content'] == "[File: a.note]\nNote <1> of a.note\nread it"
+
+
+def test_a_file_another_module_refuses_is_answered_with_its_reason(notes, bot, model):
+    send(notes, note_file("bad"))
+    assert answers(bot) == ["No <b>notes</b>"] and model.asked == []
+
+
+def test_a_module_kept_out_reads_no_files(notes, bot, model):
+    notes.storage.module_state.set(1, "llm", "off.notes", "1")
+    bot.downloads["good"] = b"plain words"
+    send(notes, note_file("good"))
+    assert model.asked[0][-1]['content'] == "[File: a.note]\nplain words"
+
+
+def test_a_file_with_a_question_waits_for_the_answer_before_the_model_is_asked(notes, bot, model):
+    send(notes, note_file("which"), "first words")
+    send(notes, note_file("which"), "second words")
+    assert answers(bot) == ["Which one?", "Which one?"] and model.asked == []
+    press(notes, "notes:chosen")
+    assert model.asked[0][-1]['content'] == ("[File: a.note]\nNote\nfirst words\n[File: a.note]\nNote\nsecond words\n"
+                                             "first words\nsecond words - work on it")
+    press(notes, "notes:chosen")
+    assert model.asked[1][-1]['content'] == " - work on it"
+
+
+def test_what_the_person_said_is_kept_apart_from_files(notes, model):
+    say(notes, "hello")
+    send(notes, note_file("good"), "read it")
+    ctx = Ctx(notes.services, Module(name="partner", requires=["llm"]),
+              User(1, "First", "Last", "username", Role.GUEST, "en", True))
+    assert ctx.ask("llm", "said").split("\n") == ["", "hello", "read it"] and ctx.ask("llm", "turn") == "3"
+    press(notes, "llm:fresh")
+    assert ctx.ask("llm", "said") == ""
 
 
 def test_what_a_module_shows_after_a_confirmed_action_waits_for_the_button(notes, bot, model):

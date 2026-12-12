@@ -91,6 +91,7 @@ module = Module(
 | ```@module.match(predykat, priority=, role=, is_background=, is_personal=)```                              | przejmuje wiadomości pasujące do ```predykat(text)```                     |
 | ```@module.job(interval=, name=, is_aligned=)```                                                           | uruchamia się co ```interval``` sekund we własnym wątku                   |
 | ```@module.action("nazwa", parameters=, optional=, description=, role=, is_confirmed=, is_step=, when=)``` | pozwala asystentowi zrobić ```nazwa``` za użytkownika                     |
+| ```@module.file(".docx")```                                                                                | czyta pliki z tą końcówką wysłane asystentowi                             |
 | ```@module.context()```                                                                                    | mówi asystentowi, co moduł wie o użytkowniku                              |
 | ```@module.expose("nazwa", is_writing=)```                                                                 | udostępnia ```nazwa``` modułom, które go wymagają albo używają            |
 | ```@module.form("nazwa", pytania, parent=, title=)```                                                      | zadaje pytania po kolei i przekazuje dalej odpowiedzi                     |
@@ -306,13 +307,33 @@ Podsumowanie jest znacznikami jak każdy inny tekst, więc wszystko, co napisał
 je na zwykły tekst i zostawia najwyżej pięć linijek. W ustawieniach asystenta osoba decyduje, w których modułach może on
 czytać i działać.
 
+Plik wysłany asystentowi trafia do modułu, który czyta jego końcówkę, o ile osoba może z tego modułu korzystać. Funkcja
+dostaje nazwę i ```file_id``` dla ```ctx.download```, a to, co odda, staje się częścią wiadomości, którą czyta model.
+```Outcome.refused``` zobaczy za to osoba, a model nie jest wtedy pytany:
+
+```python
+@module.file(".docx")
+def take_file(ctx: Ctx, name: str, file_id: str) -> Outcome:
+    data = ctx.download(file_id)
+    if data is None:
+        return Outcome.refused(ctx.t("unreadable"))
+    return Outcome.done(ctx.t("file", file=saved(ctx, name, file_id)))
+```
+
+Przy ```Outcome.done(text, view=...)``` osoba najpierw dostaje ten widok, na przykład pytanie, co zrobić z plikiem,
+a model czeka. Moduł wywołuje potem z przycisku ```ctx.ask("llm", "go_on", words)``` i model dostaje wstrzymane
+wiadomości, a po nich ```words```. ```ctx.ask("llm", "held_words")``` to słowa, które osoba do nich dopisała.
+
+Dwa moduły nie mogą czytać plików z tą samą końcówką - drugi z nich jest pomijany.
+
 Moduł, który pracuje nad czymś dłużej, wywołuje ```ctx.ask("llm", "keep", title)```. Rozmowa pozostaje wtedy otwarta przez
 dobę, a nie kwadrans, a później osoba dostaje pytanie z tym tytułem, czy do niej wrócić. Odpowiedzią jest numer rozmowy,
-a podany jako kolejny argument przywraca tę rozmowę.
+a podany jako kolejny argument przywraca tę rozmowę. ```"said"``` oddaje to, co osoba napisała w tej rozmowie, a
+```"turn"``` zmienia się z każdą wiadomością, na którą odpowiada model.
 
 > Tylko moduł z ```is_assistant=True``` w manifeście dostaje ```ctx.assistant```: ```modules()```, ```actions()```,
-> ```act(module, action, arguments, is_confirmed=)```, ```context(module)```
-> i ```show(module, view)```, zawsze dla ```ctx.user```.
+> ```act(module, action, arguments, is_confirmed=)```, ```context(module)```, ```reader(file_name)```,
+> ```read(file_name, file_id)``` i ```show(module, view)```, zawsze dla ```ctx.user```.
 
 ## 🎒 Kontekst
 

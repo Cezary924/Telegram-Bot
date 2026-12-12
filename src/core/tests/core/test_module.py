@@ -1,6 +1,6 @@
 import pytest
 
-from core.module import Exposed, Module, Outcome
+from core.module import Exposed, Module, Outcome, Reader
 from core.roles import Role
 from core.testing import not_none
 from core.ui.view import View
@@ -316,6 +316,17 @@ def test_an_action_that_runs_on_its_own_requires_nothing(module):
     assert module.actions[0].when is bool
     with pytest.raises(ValueError):
         module.action("action2", parameters={'number': int}, when=bool)
+
+
+def test_a_reader_of_files_is_recorded(module):
+    assert module.file(".txt", ".md")(handler) is handler
+    assert module.readers == [Reader((".txt", ".md"), handler)]
+
+
+@pytest.mark.parametrize("endings", [(), ("txt",), (".TXT",), (".txt", "")])
+def test_a_wrong_ending_is_refused(module, endings):
+    with pytest.raises(ValueError):
+        module.file(*endings)
 
 
 def test_an_exposed_function_is_recorded(module):

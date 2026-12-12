@@ -14,6 +14,7 @@ command_pattern = re.compile(r"[a-z][a-z0-9_]*")
 parameter_pattern = re.compile(r"[a-z][a-z0-9_]*")
 parameter_types: dict[type, str] = {str: "string", int: "integer", float: "number", bool: "boolean"}
 exposed_pattern = re.compile(r"[a-z][a-z0-9_]*")
+ending_pattern = re.compile(r"\.[a-z0-9]+")
 
 settings_view = "settings"
 settings_hub = "settings"
@@ -156,6 +157,12 @@ class Exposed:
 
 
 @dataclass(frozen=True)
+class Reader:
+    endings: tuple[str, ...]
+    handler: Callable
+
+
+@dataclass(frozen=True)
 class Job:
     name: str
     handler: Callable
@@ -186,6 +193,7 @@ class Module:
     views: list[ViewHandler] = field(default_factory=list, init=False)
     jobs: list[Job] = field(default_factory=list, init=False)
     actions: list[Action] = field(default_factory=list, init=False)
+    readers: list[Reader] = field(default_factory=list, init=False)
     exposed: dict[str, Exposed] = field(default_factory=dict, init=False)
     forms: dict[str, Form] = field(default_factory=dict, init=False)
     settings_screen: SettingsScreen | None = field(default=None, init=False)
@@ -334,6 +342,16 @@ class Module:
             self.actions.append(Action(name, handler, self.name + "_" + name, dict(parameters or {}),
                                        description or "actions." + name, role, is_confirmed, tuple(optional or []),
                                        is_step, when))
+            return handler
+
+        return decorator
+
+    def file(self, *endings: str) -> Callable:
+        if not endings or not all(ending_pattern.fullmatch(ending) for ending in endings):
+            raise ValueError("Module '" + self.name + "' reads files of a wrong ending: " + ", ".join(endings))
+
+        def decorator(handler: Callable) -> Callable:
+            self.readers.append(Reader(endings, handler))
             return handler
 
         return decorator

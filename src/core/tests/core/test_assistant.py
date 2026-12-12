@@ -51,6 +51,12 @@ def notes(saved):
     def mark(_ctx, places: list[dict]) -> Outcome:
         return Outcome.done(places)
 
+    @module.file(".txt")
+    def read(ctx, name: str, file_id: str) -> Outcome:
+        if file_id == "broken":
+            raise RuntimeError("bug")
+        return Outcome.done(name + " for " + str(ctx.user.id))
+
     @module.context()
     def summary(_ctx) -> str:
         return "\n".join("line &lt;" + str(number) + "&gt;" for number in range(8)) + "\n\n"
@@ -182,6 +188,19 @@ def test_the_things_in_a_list_are_checked_too(assistant):
 def test_a_list_that_does_not_fit_is_refused(assistant, places):
     assert assistant.act("notes", "mark", {'places': places}) == Outcome.refused(
         "These arguments do not fit, the action takes places ([{line: integer, words: [string, ...]}, ...])")
+
+
+def test_a_file_goes_to_the_module_that_reads_it(assistant, services, user, notes):
+    assert assistant.reader("A.TXT") is notes and assistant.reader("a.doc") is None and assistant.reader("") is None
+    assert assistant.read("A.TXT", "file1") == Outcome.done("A.TXT for 1")
+    services.storage.access.allow(user, "notes", False)
+    assert assistant.reader("a.txt") is None
+    assert assistant.read("a.txt", "file1") == Outcome.refused("The Bot has no such action for you")
+
+
+def test_a_file_that_breaks_its_reader_is_refused_and_logged(assistant, capsys):
+    assert assistant.read("a.txt", "broken") == Outcome.refused("Error. Please, try again later.")
+    assert "Reading a file failed in 'notes' - RuntimeError." in printed(capsys)
 
 
 def test_a_view_is_shown_as_the_module_it_belongs_to(assistant, services):

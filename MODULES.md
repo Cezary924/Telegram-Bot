@@ -92,6 +92,7 @@ module = Module(
 | ```@module.match(predicate, priority=, role=, is_background=, is_personal=)```                            | takes messages matching ```predicate(text)```                     |
 | ```@module.job(interval=, name=, is_aligned=)```                                                          | runs every ```interval``` seconds in its own thread               |
 | ```@module.action("name", parameters=, optional=, description=, role=, is_confirmed=, is_step=, when=)``` | lets the assistant do ```name``` for the user                     |
+| ```@module.file(".docx")```                                                                               | reads files of that ending sent to the assistant                  |
 | ```@module.context()```                                                                                   | tells the assistant what the module knows about the user          |
 | ```@module.expose("name", is_writing=)```                                                                 | lets the modules that require or use this one read ```name```     |
 | ```@module.form("name", questions, parent=, title=)```                                                    | asks its questions one by one and passes the answers on           |
@@ -308,13 +309,33 @@ def summary(ctx: Ctx) -> str:
 The summary is markup like every other text, so whatever the user wrote is escaped. The core turns it into plain text
 and keeps five lines at most. In the assistant's settings the person decides which modules it may read and act in.
 
+A file sent to the assistant goes to the module that reads its ending, if the person may use it. The function gets the
+name and the ```file_id``` for ```ctx.download```, and what it gives back becomes part of the message the model reads.
+```Outcome.refused``` is shown to the person instead, and the model is not asked:
+
+```python
+@module.file(".docx")
+def take_file(ctx: Ctx, name: str, file_id: str) -> Outcome:
+    data = ctx.download(file_id)
+    if data is None:
+        return Outcome.refused(ctx.t("unreadable"))
+    return Outcome.done(ctx.t("file", file=saved(ctx, name, file_id)))
+```
+
+With ```Outcome.done(text, view=...)``` the person first gets that view, for example a question what to do with the file,
+and the model waits. The module then calls ```ctx.ask("llm", "go_on", words)``` from a button, and the model gets the held
+messages followed by ```words```. ```ctx.ask("llm", "held_words")``` is what the person wrote with them.
+
+Two modules cannot read files of the same ending - the second one is skipped.
+
 A module that works on something for longer calls ```ctx.ask("llm", "keep", title)```. The conversation then stays open for
 a day, not fifteen minutes, and later the person is asked by that title whether to come back to it. The answer is the
-number of the conversation, and passing it as another argument brings that conversation back.
+number of the conversation, and passing it as another argument brings that conversation back. ```"said"``` gives what the
+person wrote in this conversation, and ```"turn"``` changes with every message the model answers.
 
 > Only a module with ```is_assistant=True``` in its manifest gets ```ctx.assistant```: ```modules()```, ```actions()```,
-> ```act(module, action, arguments, is_confirmed=)```, ```context(module)```
-> and ```show(module, view)```, always for ```ctx.user```.
+> ```act(module, action, arguments, is_confirmed=)```, ```context(module)```, ```reader(file_name)```,
+> ```read(file_name, file_id)``` and ```show(module, view)```, always for ```ctx.user```.
 
 ## 🎒 Context
 

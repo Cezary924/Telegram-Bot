@@ -1,3 +1,4 @@
+import os
 from typing import Callable
 
 from core.context import User, create_context, heading_for, is_available, send_to
@@ -97,6 +98,21 @@ class Assistant:
         except Exception as error:
             print_error("Action failed in '" + module.name + "' - " + type(error).__name__ + ".", str(error))
             return False
+
+    def reader(self, file_name: str) -> Module | None:
+        found = self._services.registry.reader(os.path.splitext(file_name)[1].lower())
+        return found[0] if found is not None and self.may_use(found[0]) else None
+
+    def read(self, file_name: str, file_id: str) -> Outcome:
+        found = self._services.registry.reader(os.path.splitext(file_name)[1].lower())
+        if found is None or not self.may_use(found[0]):
+            return Outcome.refused(self.core_text("assistant.unknown"))
+        module, reader = found
+        try:
+            return reader.handler(create_context(self._services, module, self._user), file_name, file_id)
+        except Exception as error:
+            print_error("Reading a file failed in '" + module.name + "' - " + type(error).__name__ + ".", str(error))
+            return Outcome.refused(self.core_text("error"))
 
     def show(self, module_name: str, view: View | Callable) -> bool:
         if callable(view):
