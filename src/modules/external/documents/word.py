@@ -1,6 +1,7 @@
 import io
 import re
 import zipfile
+import zlib
 from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -14,11 +15,15 @@ namespace = schemas + "wordprocessingml/2006/main"
 main_part = "word/document.xml"
 styles_part = "word/styles.xml"
 margin_pattern = re.compile(r"word/(header|footer)\d*\.xml")
-unpacked_limit = 200 * 1024 * 1024
+word14 = "{http:" + "//schemas.microsoft.com/office/word/2010/wordml}"
+unpacked_limit = 100 * 1024 * 1024
+marks_limit = 1000000
+blocks_limit = 10000
 gap = re.compile(r"[.…_]{4,}|_{3,}|…{2,}|\u2002{3,}")
 token = re.compile(r"[.…_]{3,}|\u2002{3,}|\w+|\s|[^\w\s]")
 bolded = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
 label_size = 60
+labelled = re.compile(r"[^\n:]{1,60}:\s")
 empty_mark = "(empty)"
 cell_mark = " | "
 line_mark = " ⏎ "
@@ -365,7 +370,7 @@ def placed(text: str, value: str) -> str:
     gaps = list(gap.finditer(text))
     if not gaps:
         label = text.strip()
-        if not is_label(text) or value.strip().startswith(label) or re.match(r"[^\n:]{1,60}:\s", value):
+        if not is_label(text) or value.strip().startswith(label) or labelled.match(value):
             return value
         return text.rstrip() + " " + value.strip()
     if all(label.casefold() in value.casefold() for label in labels_of(text)):
@@ -420,12 +425,15 @@ class Document:
                 if sum(each.file_size for each in package.infolist()) > unpacked_limit:
                     raise Broken("unpacks to too much")
                 self.files = [(each, package.read(each)) for each in package.infolist()]
-        except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, OSError) as error:
+        except (zipfile.BadZipFile, zlib.error, NotImplementedError, RuntimeError, EOFError, OSError) as error:
             raise Broken(str(error)) from error
         content = {each.filename: found for each, found in self.files}
         if main_part not in content:
             raise Broken("there is no " + main_part)
         names = [main_part] + sorted(name for name in content if margin_pattern.fullmatch(name))
+        if sum(content.get(name, b"").count(mark) for name in {*names, styles_part} for mark in (b"<", b"=")) > \
+                marks_limit:
+            raise Broken("has too much in it")
         self.parts = {name: self.parsed(content[name]) for name in names}
         self.styles = self.parsed(content[styles_part]) if styles_part in content else element("styles")
         self.blocks: dict[int, Block] = {}
@@ -436,12 +444,15 @@ class Document:
             if holder is None:
                 raise Broken("there is no body")
             for paragraph, cell in self.walked(holder):
+                if self.last >= blocks_limit:
+                    raise Broken("has too many paragraphs")
                 self.add(paragraph, found.group(1) if found else "body", cell)
 
     @staticmethod
     def parsed(data: bytes):
         try:
-            return etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True))
+            return etree.fromstring(data, etree.XMLParser(resolve_entities=False, no_network=True,
+                                                          remove_comments=True, remove_pis=True))
         except etree.XMLSyntaxError as error:
             raise Broken(str(error)) from error
 
@@ -486,9 +497,9 @@ class Document:
             return block.text[:gaps[0].start()] + text.strip() + block.text[gaps[0].end():]
         return text
 
-    def fill(self, number: int, text: str) -> None:
+    def fill(self, number: int, text: str, is_exact: bool = False) -> None:
         block = self.block(number)
-        text = self.completed(block, text)
+        text = text if is_exact else self.completed(block, text)
         restored = deepcopy(block.original)
         for extra in block.made[1:]:
             extra.getparent().remove(extra)
@@ -496,10 +507,17 @@ class Document:
         block.paragraph = restored
         if unveil(restored):
             block.original = deepcopy(restored)
-        block.made = write(restored, placed(self.shown(restored), text))
+        block.made = write(restored, text if is_exact else placed(self.shown(restored), text))
+        tick_fields(restored)
         block.is_filled = True
         for each in block.styles:
             dressed(block, *each)
+
+    def replace(self, number: int, text: str) -> None:
+        self.fill(number, text, bool(gap.search(text) or is_label(text) or labelled.match(text)))
+        block = self.block(number)
+        if len(block.made) == 1 and (is_label(block.text) or gap.search(block.text)):
+            block.original, block.is_filled = deepcopy(block.paragraph), False
 
     @staticmethod
     def shown(paragraph) -> str:
@@ -560,8 +578,9 @@ class Document:
             holder = block.paragraph.getparent()
             if block.paragraph.find(w("pPr") + "/" + w("sectPr")) is not None:
                 raise Wrong("section", block=number)
-            kept = [each for each in holder.findall(w("p")) if not any(each is one for one in block.paragraphs)]
-            if not kept:
+            kept = [each for each in holder if not any(each is one for one in block.paragraphs)
+                    and each.tag in (w("p"), w("tbl"), w("sdt"))]
+            if not any(each.tag == w("p") for each in kept) or holder.tag == w("tc") and kept[-1].tag == w("tbl"):
                 holder.replace(block.paragraph, emptied := wiped(block.paragraph))
                 block.paragraph, block.original, block.is_filled = emptied, deepcopy(emptied), True
             else:
@@ -739,6 +758,14 @@ def unwrapped(root):
             holder.addprevious(node)
         holder.getparent().remove(holder)
     return root
+
+
+def tick_fields(paragraph) -> None:
+    for holder in [*paragraph.iter(w("sdt")), *paragraph.iterancestors(w("sdt"))]:
+        mark = holder.find(w("sdtPr") + "/" + word14 + "checkbox/" + word14 + "checked")
+        if mark is not None:
+            text = "".join(text_of_run(run) for run in holder.iter(w("r")))
+            mark.set(word14 + "val", "1" if any(box in text for box in ticked_boxes) else "0")
 
 
 def prompts_of(paragraph) -> dict:

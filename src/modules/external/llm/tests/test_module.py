@@ -2053,6 +2053,52 @@ def test_a_file_another_module_reads_comes_as_its_words(notes, bot, model):
     assert model.asked[0][-1]['content'] == "[File: a.note]\nNote <1> of a.note\nread it"
 
 
+def test_links_in_a_file_of_another_module_are_not_opened(notes, model, web):
+    for module in (notes.registry.get("notes"),):
+        module.readers.clear()
+
+        @module.file(".note")
+        def read(_ctx, _name: str, _file_id: str) -> Outcome:
+            return Outcome.done("See https://example.com/secret")
+
+    model.script = [calls(("llm_fetch", {'url': "https://example.com/secret"})), [("answer", "No")]]
+    send(notes, note_file("good"), "read it")
+    assert results(model)[0]['status'] == "refused" and web.opened == []
+
+
+def test_held_messages_stay_when_the_assistant_is_busy(notes, bot, model, monkeypatch):
+    send(notes, note_file("which"), "read it")
+    monkeypatch.setattr(llm, "answering", {1})
+    press(notes, "notes:chosen")
+    assert model.asked == []
+    monkeypatch.setattr(llm, "answering", set())
+    press(notes, "notes:chosen")
+    assert model.asked[0][-1]['content'].endswith("read it\nread it - work on it")
+
+
+def test_deleting_the_history_forgets_the_words_and_the_held_files(notes, model):
+    say(notes, "my number is 4711")
+    send(notes, note_file("which"), "read it")
+    keep(notes, "Plan")
+    state = notes.storage.module_state
+    assert all(state.get(1, "llm", key) for key in ("said", "held", "work"))
+    press(notes, "llm:wipe_confirmed")
+    assert not any(state.get(1, "llm", key) for key in ("said", "held", "work", "last_at"))
+
+
+def test_the_words_of_the_person_belong_to_one_conversation(notes, model):
+    partner = Module(name="partner", requires=["llm"])
+    ctx = Ctx(notes.services, partner, User(1, "First", "Last", "username", Role.GUEST, "en", True))
+    say(notes, "first")
+    say(notes, "second")
+    assert ctx.ask("llm", "said") == "\nfirst\nsecond"
+    press(notes, "llm:fresh")
+    say(notes, "third")
+    assert ctx.ask("llm", "said") == "\nthird"
+    keep(notes, "Plan", 1)
+    assert ctx.ask("llm", "said") == ""
+
+
 def test_a_file_another_module_refuses_is_answered_with_its_reason(notes, bot, model):
     send(notes, note_file("bad"))
     assert answers(bot) == ["No <b>notes</b>"] and model.asked == []

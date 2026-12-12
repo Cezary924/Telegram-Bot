@@ -111,6 +111,7 @@ class Outcome:
     result: str | list | dict = ""
     then: Callable[[], str] | None = None
     view: View | Callable | None = None
+    basis: str = ""
 
     @classmethod
     def done(cls, result: str | list | dict, view: View | Callable | None = None) -> "Outcome":
@@ -121,8 +122,9 @@ class Outcome:
         return cls("refused", problem)
 
     @classmethod
-    def ask(cls, question: str, then: Callable[[], str], view: View | Callable | None = None) -> "Outcome":
-        return cls("asking", question, then, view)
+    def ask(cls, question: str, then: Callable[[], str], view: View | Callable | None = None,
+            basis: str = "") -> "Outcome":
+        return cls("asking", question, then, view, basis)
 
 
 @dataclass(frozen=True)

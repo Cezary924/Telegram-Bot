@@ -66,7 +66,8 @@ class Assistant:
     def core_text(self, key: str, /, **values) -> str:
         return self._services.catalog.text(core_namespace, key, self._user.language, **values)
 
-    def act(self, module_name: str, action_name: str, arguments: dict, is_confirmed: bool = False) -> Outcome:
+    def act(self, module_name: str, action_name: str, arguments: dict, is_confirmed: bool = False,
+            basis: str = "") -> Outcome:
         found = next(((module, action) for module, action in self.actions()
                       if module.name == module_name and action.name == action_name), None)
         if found is None:
@@ -83,6 +84,8 @@ class Assistant:
         try:
             outcome = action.handler(create_context(self._services, module, self._user, is_pressed=is_confirmed),
                                      **values)
+            if is_confirmed and outcome.then is not None and outcome.basis != basis:
+                return Outcome.refused(self.core_text("assistant.outdated"))
             if outcome.then is not None and (is_confirmed or not action.is_confirmed):
                 return Outcome.done(outcome.then(), view=outcome.view)
         except Exception as error:

@@ -23,14 +23,14 @@ CREATE TABLE IF NOT EXISTS module_documents_files (
 );
 
 CREATE TABLE IF NOT EXISTS module_documents_edits (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     document_id INTEGER NOT NULL REFERENCES module_documents_documents(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
     data TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS module_documents_questions (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     document_id INTEGER NOT NULL REFERENCES module_documents_documents(id) ON DELETE CASCADE,
     block INTEGER NOT NULL,
     question TEXT NOT NULL,

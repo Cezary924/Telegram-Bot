@@ -4,7 +4,10 @@ import re
 import sqlite3
 import subprocess
 import sys
+import threading
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
+from functools import wraps
 
 from core.api import Button, Ctx, JobCtx, Module, Outcome, View, bold, escape, italic, labelled, plain
 from modules.external.documents.word import Broken, Document, Wrong, alignments
@@ -33,6 +36,7 @@ blanks_limit = 60
 proposals_limit = 4
 question_size = 300
 proposal_size = 1500
+shown_size = 3000
 name_size = 80
 title_size = 40
 summary_size = 110
@@ -46,10 +50,17 @@ look_names = ("bold", "italic", "underline", "size", "font", "color", "alignment
 look_limits = {'size': (4, 96), 'space_before': (0, 200), 'space_after': (0, 200), 'line_spacing': (0.5, 4)}
 color_pattern = re.compile(r"#?([0-9A-Fa-f]{6})")
 counted = re.compile(r"^\s*\d+[.)]\s+", re.MULTILINE)
-full_date = re.compile(r"\b(\d{1,2})([./-])\d{1,2}\2(\d{4})\b")
+months = [("stycz", "january"), ("lut", "february"), ("mar", "march"), ("kwie", "april"), ("maj", "may"),
+          ("czerw", "june"), ("lip", "july"), ("sierp", "august"), ("wrze", "september"), ("paźdz", "october"),
+          ("listop", "november"), ("grud", "december")]
+month_pattern = re.compile(r"\d\s*(?:st|nd|rd|th)?\s+(?:of\s+)?([^\W\d_]{3,})|\b([^\W\d_]{3,})\s+\d", re.IGNORECASE)
 years_around = 2
 forbidden = re.compile(r"[\\/:*?\"<>|\x00-\x1f]+")
 unwritable = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+
+
+changing: dict[int, threading.RLock] = {}
+drawing = threading.Lock()
 
 
 class Unreachable(Exception):
@@ -64,6 +75,15 @@ def now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
+def one_by_one(handler: Callable) -> Callable:
+    @wraps(handler)
+    def waiting(ctx: Ctx, *arguments, **values):
+        with changing.setdefault(ctx.user.id, threading.RLock()):
+            return handler(ctx, *arguments, **values)
+
+    return waiting
+
+
 def table(ctx: Ctx | JobCtx, name: str = "documents") -> str:
     return ctx.db.table(name)
 
@@ -71,6 +91,10 @@ def table(ctx: Ctx | JobCtx, name: str = "documents") -> str:
 def shortened(text: str, size: int) -> str:
     line = " ".join((text or "").split())
     return line if len(line) <= size else line[:size - 1].rstrip() + "…"
+
+
+def cut(text: str, size: int) -> str:
+    return text if len(text) <= size else text[:size - 1].rstrip() + "…"
 
 
 def when(moment: str) -> str:
@@ -149,6 +173,9 @@ def edit(word: Document, kind: str, data: dict) -> list[int]:
     if kind == "fill":
         for block, text in data['changes']:
             word.fill(block, text)
+    elif kind == "replace":
+        for block, text in data['changes']:
+            word.replace(block, text)
     elif kind == "add":
         return word.add_after(data['after'], data['texts'], data['like'])
     elif kind == "add_row":
@@ -160,6 +187,11 @@ def edit(word: Document, kind: str, data: dict) -> list[int]:
     elif kind == "style":
         word.style(data['blocks'], data['look'], data['fragment'], data['like'])
     return []
+
+
+def version_of(ctx: Ctx, number: int) -> str:
+    row = ctx.db.query_one("SELECT MAX(id) AS last FROM " + table(ctx, "edits") + " WHERE document_id = ?;", (number,))
+    return str(number) + ":" + str(row['last'] if row is not None else None)
 
 
 def current(ctx: Ctx, row: sqlite3.Row) -> Document:
@@ -182,6 +214,13 @@ def settle(ctx: Ctx, number: int, blocks: list[int], state: str) -> None:
     for block in blocks:
         ctx.db.execute("UPDATE " + table(ctx, "questions") + " SET state = ? WHERE document_id = ? AND block = ? "
                        "AND state = 'open';", (state, number, block))
+
+
+def forget_missing(ctx: Ctx, number: int, word: Document) -> None:
+    for row in ctx.db.query_all("SELECT id, block FROM " + table(ctx, "questions") + " WHERE document_id = ?;",
+                                (number,)):
+        if row['block'] not in word.blocks:
+            ctx.db.execute("DELETE FROM " + table(ctx, "questions") + " WHERE id = ?;", (row['id'],))
 
 
 def left_blank(ctx: Ctx, number: int, word: Document) -> list[int]:
@@ -245,8 +284,17 @@ def decided(ctx: Ctx, said: str, note: str = "") -> None:
         ctx.ask("llm", "go_on", note)
 
 
+def is_busy(ctx: Ctx) -> bool:
+    if not ctx.ask("llm", "is_busy"):
+        return False
+    ctx.reply(View(ctx.t("llm:busy")))
+    return True
+
+
 @module.callback("pattern", is_background=True)
 def choose_pattern(ctx: Ctx) -> View | None:
+    if is_busy(ctx):
+        return None
     files = tray(ctx)
     chosen = next((row for row in files if row['id'] == wanted_number(ctx)), None)
     if chosen is None:
@@ -273,6 +321,8 @@ def choose_pattern(ctx: Ctx) -> View | None:
 
 @module.callback("old", is_background=True)
 def choose_old(ctx: Ctx) -> View | None:
+    if is_busy(ctx):
+        return None
     files, number = tray(ctx), wanted_number(ctx)
     row = document_of(ctx, number)
     if not files or (number and row is None):
@@ -297,6 +347,8 @@ def choose_old(ctx: Ctx) -> View | None:
 
 @module.callback("only_read", is_background=True)
 def choose_reading(ctx: Ctx) -> View | None:
+    if is_busy(ctx):
+        return None
     files = tray(ctx)
     if not files:
         return View(ctx.t("core:not_working_buttons"), heading=None)
@@ -357,7 +409,10 @@ def turn(ctx: Ctx) -> str:
 
 
 def numbers_in(text: str) -> set[int]:
-    return {int(found) for found in re.findall(r"\d+", text)}
+    names = [found.casefold() for pair in month_pattern.findall(text) for found in pair if found]
+    return {int(found) for found in re.findall(r"\d+", text)} | \
+        {number for number, (polish, english) in enumerate(months, 1)
+         if any(name.startswith(polish) or len(name) >= 3 and english.startswith(name) for name in names)}
 
 
 def words_in(text: str) -> set[str]:
@@ -410,6 +465,7 @@ def agreed_on(ctx: Ctx) -> sqlite3.Row:
     return row
 
 
+@one_by_one
 def worked(ctx: Ctx, kind: str, data: dict, blocks: list[int] | None = None) -> Outcome:
     try:
         row = worked_on(ctx)
@@ -424,10 +480,11 @@ def worked(ctx: Ctx, kind: str, data: dict, blocks: list[int] | None = None) -> 
     return Outcome.done(told | standing(ctx, row, word), view=after_work)
 
 
-def unfounded(ctx: Ctx, row: sqlite3.Row, word: Document, text: str) -> list[int]:
-    said = numbers_in("\n".join([ctx.ask("llm", "said") or "", row['wishes'], *word.lines(is_numbered=False)]))
+def unfounded(ctx: Ctx, row: sqlite3.Row, word: Document, text: str, allowed: set[int] | None = None) -> list[int]:
+    said = numbers_in("\n".join([ctx.ask("llm", "said") or "", row['wishes'], *word.lines(is_numbered=False)])) | \
+        (allowed or set())
     known, year = set(json.loads(row['numbers'])), datetime.now().year
-    return sorted(number for number in numbers_in(full_date.sub(r"\1 \3", counted.sub("", text)))
+    return sorted(number for number in numbers_in(counted.sub("", text))
                   if number not in said and (abs(number - year) <= years_around or number not in known))
 
 
@@ -460,6 +517,16 @@ def put_question(ctx: Ctx, number: int, block: int, question: str, proposals: li
 
 def cleaned(text: str) -> str:
     return unwritable.sub("", text.replace("\r\n", "\n"))[:text_size]
+
+
+def listed(ctx: Ctx, lines: Sequence[str]) -> str:
+    kept, size = [], 0
+    for line in lines:
+        size += len(line)
+        if kept and size > shown_size:
+            return "\n".join(kept) + "\n" + ctx.t("more", total=len(lines) - len(kept))
+        kept.append(line)
+    return "\n".join(kept)
 
 
 @module.action("list")
@@ -500,6 +567,7 @@ def act_read(ctx: Ctx, file: int | None, part: int | None, with_look: bool | Non
 
 
 @module.action("fill", parameters={'changes': [{'block': int, 'text': str}]}, is_step=True)
+@one_by_one
 def act_fill(ctx: Ctx, changes: list[dict]) -> Outcome:
     if not changes:
         return Outcome.refused(ctx.t("wrong.no_change"))
@@ -508,7 +576,8 @@ def act_fill(ctx: Ctx, changes: list[dict]) -> Outcome:
         word = current(ctx, row)
     except (Broken, Unreachable, Wrong) as error:
         return Outcome.refused(explained(ctx, error))
-    waiting = {each['block'] for each in open_questions(ctx, row['id']) if each['turn'] != turn(ctx)}
+    proposed = {each['block']: numbers_in(each['question'] + "\n" + each['proposals'])
+                for each in open_questions(ctx, row['id']) if each['turn'] != turn(ctx)}
     wanted, left = [], []
     for block, text in [(each['block'], cleaned(each['text'])) for each in changes]:
         try:
@@ -516,7 +585,7 @@ def act_fill(ctx: Ctx, changes: list[dict]) -> Outcome:
             lost = word.lost(block, text)
             if lost:
                 raise Wrong("ready_text", text=shortened(lost, question_size))
-            if block not in waiting and unfounded(ctx, row, word, text):
+            if unfounded(ctx, row, word, text, proposed.get(block)):
                 place = word.place_of(block)
                 put_question(ctx, row['id'], block, plain(ctx.t("question.check_place", place=place) if place
                                                           else ctx.t("question.check")), [text[:proposal_size]])
@@ -533,6 +602,7 @@ def act_fill(ctx: Ctx, changes: list[dict]) -> Outcome:
 
 
 @module.action("replace", parameters={'changes': [{'block': int, 'text': str}]}, is_confirmed=True)
+@one_by_one
 def act_replace(ctx: Ctx, changes: list[dict]) -> Outcome:
     wanted = [(int(each['block']), cleaned(each['text'])) for each in changes]
     try:
@@ -542,18 +612,25 @@ def act_replace(ctx: Ctx, changes: list[dict]) -> Outcome:
         if not wanted:
             raise Wrong("no_change")
         before = [word.block(block).text for block, _ in wanted]
-        edit(word, "fill", {'changes': wanted})
+        edit(word, "replace", {'changes': wanted})
         after = [word.block(block).text for block, _ in wanted]
     except (Broken, Unreachable, Wrong) as error:
         return Outcome.refused(explained(ctx, error))
     lines = [italic(shortened(old, question_size) or "-") + " → " + italic(shortened(new, question_size) or "-")
              for old, new in zip(before, after)]
-    return Outcome.ask(ctx.t("replace_sure") + "\n\n" + "\n".join(lines),
-                       lambda: recorded(ctx, row, "fill", {'changes': wanted}), view=after_work)
+    basis = version_of(ctx, row['id'])
+    return Outcome.ask(ctx.t("replace_sure") + "\n\n" + listed(ctx, lines),
+                       lambda: recorded(ctx, row, basis, "replace", {'changes': wanted}), after_work, basis)
 
 
-def recorded(ctx: Ctx, row: sqlite3.Row, kind: str, data: dict) -> str:
-    changed(ctx, row, current(ctx, row), kind, data)
+@one_by_one
+def recorded(ctx: Ctx, row: sqlite3.Row, basis: str, kind: str, data: dict) -> str:
+    if version_of(ctx, row['id']) != basis:
+        return ctx.t("core:assistant.outdated")
+    word = current(ctx, row)
+    changed(ctx, row, word, kind, data)
+    forget_missing(ctx, row['id'], word)
+    settle(ctx, row['id'], data['blocks'] if 'blocks' in data else [block for block, _ in data['changes']], "answered")
     return ctx.t("replaced")
 
 
@@ -566,6 +643,7 @@ def fits(word: Document, block: int, text: str) -> bool:
 
 
 @module.action("ask", parameters={'questions': [{'block': int, 'question': str, 'proposals': [str]}]}, is_step=True)
+@one_by_one
 def act_ask(ctx: Ctx, questions: list[dict]) -> Outcome:
     if not questions:
         return Outcome.refused(ctx.t("wrong.no_question"))
@@ -608,6 +686,7 @@ def act_ask(ctx: Ctx, questions: list[dict]) -> Outcome:
 
 
 @module.action("skip", parameters={'blocks': [int]}, is_step=True)
+@one_by_one
 def act_skip(ctx: Ctx, blocks: list[int]) -> Outcome:
     try:
         row = worked_on(ctx)
@@ -623,6 +702,7 @@ def act_skip(ctx: Ctx, blocks: list[int]) -> Outcome:
 
 @module.action("add", parameters={'after': int, 'texts': [str], 'as_row': bool, 'like': int},
                optional=["as_row", "like"], is_step=True)
+@one_by_one
 def act_add(ctx: Ctx, after: int, texts: list[str], as_row: bool | None, like: int | None) -> Outcome:
     if not texts:
         return Outcome.refused(ctx.t("wrong.no_change"))
@@ -643,6 +723,7 @@ def act_add(ctx: Ctx, after: int, texts: list[str], as_row: bool | None, like: i
 
 
 @module.action("remove", parameters={'blocks': [int], 'whole_rows': bool}, optional=["whole_rows"], is_confirmed=True)
+@one_by_one
 def act_remove(ctx: Ctx, blocks: list[int], whole_rows: bool | None) -> Outcome:
     if not blocks:
         return Outcome.refused(ctx.t("wrong.no_change"))
@@ -655,8 +736,10 @@ def act_remove(ctx: Ctx, blocks: list[int], whole_rows: bool | None) -> Outcome:
     except (Broken, Unreachable, Wrong) as error:
         return Outcome.refused(explained(ctx, error))
     lines = [italic(shortened(text, question_size)) for text in gone_texts if text.strip()]
-    return Outcome.ask(ctx.t("remove_rows_sure" if whole_rows else "remove_sure") + "\n\n" + "\n".join(lines or ["-"]),
-                       lambda: recorded(ctx, row, kind, data), view=after_work)
+    basis = version_of(ctx, row['id'])
+    question = ctx.t("remove_rows_sure" if whole_rows else "remove_sure")
+    return Outcome.ask(question + "\n\n" + listed(ctx, lines or ["-"]),
+                       lambda: recorded(ctx, row, basis, kind, data), after_work, basis)
 
 
 def look_of(values: dict) -> dict:
@@ -689,6 +772,7 @@ def act_style(ctx: Ctx, blocks: list[int], fragment: str | None, like: int | Non
 
 
 @module.action("undo", is_step=True)
+@one_by_one
 def act_undo(ctx: Ctx) -> Outcome:
     row = opened(ctx)
     if row is None:
@@ -698,6 +782,10 @@ def act_undo(ctx: Ctx) -> Outcome:
     if not removed:
         return Outcome.refused(ctx.t("wrong.no_undo"))
     touch(ctx, row['id'])
+    try:
+        forget_missing(ctx, row['id'], current(ctx, row))
+    except (Broken, Unreachable) as error:
+        return Outcome.refused(explained(ctx, error))
     ctx.log("Document " + str(row['id']) + " changed - undo")
     outcome = overview(ctx, row)
     return Outcome.done(outcome.result, view=after_work) if outcome.status == "done" else outcome
@@ -753,9 +841,10 @@ def next_question(ctx: Ctx, row: sqlite3.Row) -> View | None:
         return None
     asked = questions[0]
     proposals = json.loads(asked['proposals'])
-    listed = "\n".join(str(number) + ". " + escape(text) for number, text in enumerate(proposals, 1))
+    size = shown_size // max(1, len(proposals))
+    choices = "\n".join(str(number) + ". " + escape(cut(text, size)) for number, text in enumerate(proposals, 1))
     buttons = [Button(str(number), "answer", asked['id'], number) for number in range(1, len(proposals) + 1)]
-    text = [bold(asked['question']), listed, ctx.t("question.hint" if proposals else "question.typed") + "\n"
+    text = [bold(asked['question']), choices, ctx.t("question.hint" if proposals else "question.typed") + "\n"
             + labelled(ctx.t("question.left"), len(questions))]
     return View(text="\n\n".join(part for part in text if part), heading=heading_of(ctx, row),
                 buttons=buttons + [Button(ctx.t("skip"), "skip", asked['id'])], columns=max(1, len(proposals)))
@@ -776,6 +865,7 @@ def following(ctx: Ctx, row: sqlite3.Row, asked: sqlite3.Row, said: str) -> View
 
 
 @module.callback("answer", is_background=True)
+@one_by_one
 def answer(ctx: Ctx) -> View:
     found = asked_about(ctx)
     number = int(ctx.arguments[1]) if len(ctx.arguments) > 1 and ctx.arguments[1].isdigit() else 0
@@ -791,7 +881,8 @@ def answer(ctx: Ctx) -> View:
     return following(ctx, row, asked, ctx.t("answered", answer=italic(text)))
 
 
-@module.callback("skip")
+@module.callback("skip", is_background=True)
+@one_by_one
 def skip(ctx: Ctx) -> View:
     found = asked_about(ctx)
     if found is None:
@@ -817,8 +908,9 @@ def drawn(word: Document, folder: str, limit: int) -> int:
     with open(source, "wb") as handle:
         handle.write(word.saved(is_preview=True))
     try:
-        done = subprocess.run([sys.executable, preview_script, source, folder, str(limit)], capture_output=True,
-                              timeout=preview_timeout)
+        with drawing:
+            done = subprocess.run([sys.executable, preview_script, source, folder, str(limit)], capture_output=True,
+                                  timeout=preview_timeout)
     except (OSError, subprocess.SubprocessError) as error:
         raise NotDrawn(type(error).__name__ + " " + str(error)) from error
     if done.returncode != 0:
@@ -938,9 +1030,9 @@ def menu(ctx: Ctx) -> View:
         buttons.append(Button(ctx.t("previous"), "menu", max(0, page - 1)))
         buttons.append(Button(ctx.t("next"), "menu", min(pages - 1, page + 1)))
     buttons.append(Button.settings(ctx.t("settings_button"), module.name))
-    listed = ctx.t("pick.text") + "\n" + ctx.t("pick.page", page=italic(page + 1), pages=italic(pages),
-                                               total=italic(len(rows)))
-    return View(text=ctx.t("how") + "\n\n" + ctx.t("privacy") + ("\n\n" + listed if rows else ""), buttons=buttons,
+    pick = ctx.t("pick.text") + "\n" + ctx.t("pick.page", page=italic(page + 1), pages=italic(pages),
+                                             total=italic(len(rows)))
+    return View(text=ctx.t("how") + "\n\n" + ctx.t("privacy") + ("\n\n" + pick if rows else ""), buttons=buttons,
                 argument=str(page))
 
 

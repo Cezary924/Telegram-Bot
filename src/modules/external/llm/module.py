@@ -169,7 +169,6 @@ def fresh(ctx: Ctx) -> int:
     row = ctx.db.query_one("SELECT MAX(conversation) AS top FROM " + table(ctx) + " WHERE user_id = ?;",
                            (ctx.user.id,))
     number = max(current(ctx), (row['top'] if row is not None else None) or 0) + 1
-    ctx.state.delete(said_key)
     ctx.state.set(conversation_key, str(number))
     ctx.state.set(last_key, datetime.now().isoformat(timespec="seconds"))
     return number
@@ -199,7 +198,13 @@ def turn_of(ctx: Ctx) -> str:
 
 @module.expose("said")
 def said_by_person(ctx: Ctx) -> str:
-    return ctx.state.get(said_key) or ""
+    kept = json.loads(ctx.state.get(said_key) or "{}")
+    return kept['text'] if kept.get('conversation') == current(ctx) else ""
+
+
+@module.expose("is_busy")
+def is_busy(ctx: Ctx) -> bool:
+    return ctx.user.id in answering
 
 
 def held(ctx: Ctx) -> dict:
@@ -226,6 +231,7 @@ def go_on(ctx: Ctx, words: str) -> None:
     ctx.state.delete(held_key)
     problem = answer_in(ctx, current(ctx), kept['items'] + [{'kind': "text", 'text': words}], kept['words'])
     if problem is not None:
+        hold(ctx, kept['items'], kept['words'])
         ctx.reply(problem)
 
 
@@ -865,6 +871,7 @@ def perform(ctx: Ctx, conversation: int, found: Module, action: Action, call: di
         ctx.state.set(action_prefix + key, json.dumps({'module': found.name, 'action': action.name, 'tool': action.tool,
                                                        'arguments': arguments, 'conversation': conversation,
                                                        'title': title, 'question': outcome.result,
+                                                       'basis': outcome.basis,
                                                        'at': datetime.now().isoformat(timespec="seconds")},
                                                       ensure_ascii=False))
         asking[asked] = View(text=str(outcome.result), heading=title, columns=2,
@@ -1117,8 +1124,10 @@ def respond(ctx: Ctx, conversation: int, items: list[dict],
         return None
     asked = remember(ctx, conversation, "user", "\n".join(text for _, text, _ in prepared))
     ctx.state.set(turn_key, str(asked))
-    ctx.state.set(said_key, "\n".join([said_by_person(ctx)] + words)[-said_size:])
-    remember_seen(ctx, links_in("\n".join(item['text'] for item in items)))
+    ctx.state.set(said_key, json.dumps({'conversation': conversation,
+                                        'text': "\n".join([said_by_person(ctx)] + words)[-said_size:]},
+                                       ensure_ascii=False))
+    remember_seen(ctx, links_in("\n".join(words)))
     ctx.state.set(last_key, datetime.now().isoformat(timespec="seconds"))
     talk(ctx, conversation, asked, live, [part for _, _, parts in prepared for part in parts])
     return asked, prepared
@@ -1203,7 +1212,8 @@ def settle(ctx: Ctx, is_confirmed: bool) -> View | None:
     if not pending or pending.get('at', "") < expired() or ctx.message is None:
         return View(ctx.t("core:not_working_buttons"), heading=None)
     if is_confirmed:
-        outcome = ctx.assistant.act(pending['module'], pending['action'], pending['arguments'], is_confirmed=True)
+        outcome = ctx.assistant.act(pending['module'], pending['action'], pending['arguments'], is_confirmed=True,
+                                    basis=pending.get('basis', ""))
         view = outcome.view
         said = told(outcome) | ({'status': "confirmed"} if outcome.status == "done" else {})
         text = str(outcome.result)
@@ -1274,7 +1284,8 @@ def forget(ctx: Ctx, number: int | None = None) -> int:
     removed = ctx.db.execute("DELETE FROM " + table(ctx) + " WHERE user_id = ?" + only + ";",
                              (ctx.user.id,) + ((number,) if number is not None else ())).rowcount
     if number is None or number == current(ctx):
-        ctx.state.delete(last_key)
+        for key in (last_key, said_key, held_key, work_key):
+            ctx.state.delete(key)
     return removed
 
 

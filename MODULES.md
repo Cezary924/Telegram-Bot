@@ -286,7 +286,8 @@ def act_list(ctx: Ctx) -> Outcome:
 - ```Outcome.ask(question, then)``` says what would happen. With ```is_confirmed=True``` the person gets the question
   with ✅ and ❌ buttons. ✅ runs the action again from the start, so everything is checked once more, and only then calls
   ```then()```, whose text takes the place of the question. Without ```is_confirmed``` the core calls ```then()``` at
-  once.
+  once. When the question is about something that may change before the answer, ```basis=``` names its state, for example
+  the number of the last change. If it is different after ✅, nothing is done and the person is told to ask again.
 - The assistant may use tools a few times before it has to answer. ```is_step=True``` is for an action that is one of many
   steps of longer work, such as reading a document part by part - it does not count towards that limit.
 - With ```when=``` - a function that gets the ```ctx``` - the core runs the action by itself before every answer it says
@@ -326,6 +327,8 @@ With ```Outcome.done(text, view=...)``` the person first gets that view, for exa
 and the model waits. The module then calls ```ctx.ask("llm", "go_on", words)``` from a button, and the model gets the held
 messages followed by ```words```. ```ctx.ask("llm", "held_words")``` is what the person wrote with them.
 
+The model answers one message at a time, so the button should do nothing while ```ctx.ask("llm", "is_busy")``` is true.
+
 Two modules cannot read files of the same ending - the second one is skipped.
 
 A module that works on something for longer calls ```ctx.ask("llm", "keep", title)```. The conversation then stays open for
@@ -334,7 +337,7 @@ number of the conversation, and passing it as another argument brings that conve
 person wrote in this conversation, and ```"turn"``` changes with every message the model answers.
 
 > Only a module with ```is_assistant=True``` in its manifest gets ```ctx.assistant```: ```modules()```, ```actions()```,
-> ```act(module, action, arguments, is_confirmed=)```, ```context(module)```, ```reader(file_name)```,
+> ```act(module, action, arguments, is_confirmed=, basis=)```, ```context(module)```, ```reader(file_name)```,
 > ```read(file_name, file_id)``` and ```show(module, view)```, always for ```ctx.user```.
 
 ## 🎒 Context

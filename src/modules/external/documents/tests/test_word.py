@@ -5,7 +5,7 @@ import pytest
 
 from modules.external.documents.tests.paper import (cell, old_plan, packed, paper, paragraph, pattern, prompt, run,
                                                     space, strong, table)
-from modules.external.documents.word import Broken, Document, Wrong, gap, text_of_run, w
+from modules.external.documents.word import Broken, Document, Wrong, gap, text_of_run, w, word14
 
 
 def reopened(word: Document) -> Document:
@@ -77,6 +77,58 @@ def test_a_document_that_unpacks_to_too_much_is_refused(monkeypatch):
     monkeypatch.setattr("modules.external.documents.word.unpacked_limit", 100)
     with pytest.raises(Broken):
         Document(pattern())
+
+
+@pytest.mark.parametrize("body", ["<w:p/>" * 10001, "<w:p><w:r><w:t>a</w:t></w:r></w:p>" * 9999 + "<w:b/>" * 950000,
+                                  '<w:p a="" b="" c="" d=""/>' * 200001])
+def test_a_small_file_with_too_much_in_it_is_refused(body):
+    with pytest.raises(Broken, match="too m"):
+        Document(paper(body))
+
+
+def test_a_long_document_is_still_read():
+    assert len(Document(paper(*(paragraph(run("word " * 20, strong)) for _ in range(9000)))).blocks) == 9000
+
+
+def test_a_file_with_damaged_packing_is_refused():
+    data = bytearray(Document(pattern()).saved())
+    start = data.index(b"word/document.xml") + len("word/document.xml")
+    data[start:start + 20] = b"\xff" * 20
+    with pytest.raises(Broken):
+        Document(bytes(data))
+
+
+def test_comments_in_the_file_do_no_harm():
+    word = Document(paper('<!-- a --><w:p><!-- b --><w:r><!-- c --><w:t>Topic: ....</w:t><?d e?></w:r></w:p>'))
+    word.fill(1, "costs")
+    assert word.lines() == ["1: Topic: costs"]
+
+
+def test_a_cell_never_ends_with_a_table():
+    inner = table([cell(paragraph(run("x")))])
+    word = Document(paper(table([cell(paragraph(run("a")), inner, paragraph(run("b")))])))
+    word.remove([3])
+    assert [each.tag for each in word.blocks[3].paragraph.getparent()][-1] == w("p") and word.blocks[3].text == ""
+    word.remove([1])
+    assert 1 not in word.blocks
+
+
+@pytest.mark.parametrize("text, value", [("☒ yes ☐ no", "1"), ("☐ yes ☐ no", "0")])
+def test_the_field_of_a_box_follows_the_box(text, value):
+    field = ('<w:sdt><w:sdtPr><w14:checkbox xmlns:w14="' + word14[1:-1] + '"><w14:checked w14:val="0"/></w14:checkbox>'
+             '</w:sdtPr><w:sdtContent>' + run("☐") + '</w:sdtContent></w:sdt>')
+    word = Document(paper('<w:p>' + field + run(" yes ☐ no") + '</w:p>'))
+    word.fill(1, text)
+    assert word.lines() == ["1: " + text]
+    assert next(word.blocks[1].paragraph.iter(word14 + "checked")).get(word14 + "val") == value
+
+
+@pytest.mark.parametrize("text, expected", [("Subject:", "2: Subject:"), ("Subject: ......", "2: Subject: ......"),
+                                            ("Subject: costs", "2: Subject: costs"), ("costs", "2: Topic: costs")])
+def test_a_replaced_label_is_not_added_to_the_old_one(text, expected):
+    word = Document(pattern())
+    word.replace(2, text)
+    assert word.lines()[1] == expected and (2 in word.blanks()) is ("costs" not in text)
 
 
 def test_entities_are_not_resolved(tmp_path):

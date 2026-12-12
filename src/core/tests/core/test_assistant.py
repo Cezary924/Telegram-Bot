@@ -39,6 +39,10 @@ def notes(saved):
     def touch(_ctx) -> Outcome:
         return Outcome.ask("touch?", lambda: "touched")
 
+    @module.action("swap", is_confirmed=True)
+    def swap(_ctx) -> Outcome:
+        return Outcome.ask("swap?", lambda: saved.append((0, "swapped")) or "swapped", basis=str(len(saved)))
+
     @module.action("purge", role=Role.ADMIN, is_confirmed=True)
     def purge(_ctx) -> Outcome:
         return Outcome.ask("purge?", lambda: "purged")
@@ -81,7 +85,8 @@ def test_only_a_module_that_declared_it_reaches_the_assistant(services):
 
 def test_the_actions_are_those_of_modules_the_user_may_use(assistant, services, user):
     assert [action.tool for _, action in assistant.actions()] == ["notes_add", "notes_rename", "notes_count",
-                                                                  "notes_touch", "notes_broken", "notes_mark"]
+                                                                  "notes_touch", "notes_swap", "notes_broken",
+                                                                  "notes_mark"]
     services.storage.access.allow(user, "notes", False)
     assert assistant.actions() == []
     assert [module.name for module in assistant.modules()] == ["talker"]
@@ -106,6 +111,16 @@ def test_a_confirmed_action_runs_once_confirmed(assistant, saved):
 
 def test_an_action_that_needs_no_confirmation_runs_at_once(assistant):
     assert assistant.act("notes", "touch", {}) == Outcome.done("touched")
+
+
+def test_a_question_whose_basis_has_changed_is_not_carried_out(assistant, saved):
+    asked = assistant.act("notes", "swap", {})
+    assert asked.status == "asking" and asked.basis == "0"
+    saved.append((1, "other"))
+    refused = assistant.act("notes", "swap", {}, is_confirmed=True, basis=asked.basis)
+    assert refused.status == "refused" and "Something has changed since this question" in refused.result
+    assert assistant.act("notes", "swap", {}, is_confirmed=True, basis="1").status == "done"
+    assert saved == [(1, "other"), (0, "swapped")]
 
 
 def test_a_read_only_action_runs_as_the_user(assistant):

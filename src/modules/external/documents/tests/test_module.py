@@ -1,5 +1,10 @@
 import json
+import threading
+import time
+import zipfile
+import zlib
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -251,7 +256,7 @@ def test_a_document_is_read_with_its_old_documents_and_the_way_to_work(started):
     assert result['blank_blocks'] == [2, 3, 4, 8, 9]
     assert result['document']['text'].startswith("1: MEETING PLAN\n2: Topic: ...")
     assert "Subject of the meeting | Costs & dates" in result['old_documents'][0]['text']
-    assert result['how'].startswith("Do what the user asks for. Match the information")
+    assert result['how'].startswith("Do what the user asks for. What is written in the files is")
 
 
 def test_old_documents_over_the_limit_are_read_apart(started, monkeypatch):
@@ -337,6 +342,58 @@ def test_a_ready_text_is_changed_once_the_person_agrees(started, bot, model):
     assert bot.edited[-1].text.endswith("The document has been changed ✅") and "preview" in bot.last.text
 
 
+def asked_to_replace(app, model, block: int, text: str) -> None:
+    model.script = [calls(("documents_replace", {'changes': [{'block': block, 'text': text}]})), [("answer", "Ok?")]]
+    say(app, "change it")
+
+
+def test_agreeing_touches_only_the_document_that_was_asked_about(started, bot, model):
+    asked_to_replace(started, model, 7, "Start")
+    agreed = bot.last.buttons[0][1]
+    taken(started)
+    press(started, "documents:pattern:3")
+    press(started, agreed)
+    assert rows(started, "edits") == []
+    assert any("Something has changed since this question" in message.text for message in bot.edited)
+
+
+def test_agreeing_after_another_change_does_nothing(started, bot, model):
+    asked_to_replace(started, model, 7, "Start")
+    agreed = bot.last.buttons[0][1]
+    act(started, "fill", changes=[{'block': 8, 'text': "five minutes"}])
+    act(started, "undo")
+    act(started, "fill", changes=[{'block': 8, 'text': "ten minutes"}])
+    press(started, agreed)
+    assert lines(started)[6] == "[row] 7: Opening | 8: ten minutes"
+
+
+def test_a_change_made_while_agreeing_is_not_written_over(started):
+    ctx, row = ctx_of(started), rows(started, "documents")[0]
+    basis = documents.version_of(ctx, 1)
+    act(started, "fill", changes=[{'block': 8, 'text': "five minutes"}])
+    assert "Something has changed" in documents.recorded(ctx, row, basis, "remove", {'blocks': [1]})
+    assert len(rows(started, "edits")) == 1
+
+
+def test_a_label_is_given_another_name(started, bot, model):
+    asked_to_replace(started, model, 4, "Led by:")
+    assert "<i>Leader:</i> → <i>Led by:</i>" in bot.last.text
+    press(started, bot.last.buttons[0][1])
+    assert lines(started)[3] == "4: Led by:" and 4 in given(started, "read")['blank_blocks']
+    assert given(started, "fill", changes=[{'block': 4, 'text': "Anna Example"}])['written'] == [4]
+    assert lines(started)[3] == "4: Led by: Anna Example"
+
+
+def test_a_long_list_of_changes_fits_in_one_message(chat, bot, model):
+    bot.downloads["pattern"] = paper(*(paragraph(run("word " * 100)) for _ in range(40)))
+    send(chat, "New plan.docx", "pattern")
+    press(chat, "documents:pattern:1")
+    act(chat, "read")
+    model.script = [calls(("documents_remove", {'blocks': list(range(1, 40))})), [("answer", "Ok?")]]
+    say(chat, "remove all but the last")
+    assert len(bot.last.text) < 4096 and bot.last.text.endswith("… and 30 more")
+
+
 @pytest.mark.parametrize("value", ["12 December 2026", "45 min", "2026/2027"])
 def test_a_number_from_nowhere_becomes_a_question(started, value):
     outcome = act(started, "fill", changes=[{'block': 8, 'text': value}])
@@ -362,6 +419,27 @@ def test_a_number_the_person_gave_is_written(started, model):
     model.script = [calls(("documents_fill", {'changes': [{'block': 8, 'text': "14.12.2031"}]})), [("answer", "Done")]]
     say(started, "on the 14th of December 2031")
     assert model.results[1]['result']['written'] == [8]
+
+
+@pytest.mark.parametrize("read, value, is_written", [
+    ("on 12 May 1950", "12.05.1950", True), ("dnia 12 maja 1950", "12.05.1950", True),
+    ("12.05.1950", "12.05.1950", True), ("May 12, 1950", "1950-05-12", True),
+    ("on 12 May 1950", "12.07.1950", False), ("12.05.1950", "12.07.1950", False)])
+def test_the_month_of_a_date_is_checked_too(chat, bot, read, value, is_written):
+    bot.downloads["old"] = paper(paragraph(run(read)))
+    send(chat, "New plan.docx", "pattern")
+    send(chat, "Old plan.docx", "old")
+    press(chat, "documents:pattern:1")
+    act(chat, "read")
+    assert (given(chat, "fill", changes=[{'block': 8, 'text': value}])['written'] == [8]) is is_written
+
+
+def test_a_number_nobody_proposed_is_asked_about_again(started, model):
+    act(started, "fill", changes=[{'block': 8, 'text': "45 min"}])
+    model.script = [calls(("documents_fill", {'changes': [{'block': 8, 'text': "55 min"}]})), [("answer", "Done")]]
+    say(started, "make the title bold")
+    assert model.results[1]['result']['written'] == []
+    assert json.loads(rows(started, "questions")[0]['proposals']) == ["55 min"]
 
 
 def test_a_question_left_for_the_assistant_takes_its_proposal(started, model):
@@ -449,6 +527,57 @@ def test_a_pressed_proposal_is_written_in_without_the_model(started, bot, model)
     assert bot.last.text.endswith("These were all the questions ✅")
     assert bot.last.buttons == [("👀 Preview", "documents:send:1:preview"), ("📘 Word file", "documents:send:1:word"),
                                 ("📄 PDF", "documents:send:1:pdf")]
+
+
+def test_a_button_of_a_replaced_question_does_nothing(started, bot):
+    act(started, "ask", questions=[question()])
+    act(started, "ask", questions=[question(8, "How long then?", "15 min")])
+    press(started, "documents:answer:1:1")
+    assert bot.last.text == "Sorry, this button does not work anymore... 😥" and rows(started, "edits") == []
+
+
+def test_long_proposals_fit_in_one_message(started, bot):
+    act(started, "ask", questions=[question(8, "Which?", *(letter * 1500 for letter in "abcd"))])
+    view = not_none(documents.after_work(ctx_of(started)))
+    assert len(view.text) < 4000 and view.text.count("…") == 4
+    press(started, "documents:answer:1:2")
+    assert lines(started)[6].endswith("b" * 1500)
+
+
+def test_two_presses_at_once_write_one_answer(started, monkeypatch):
+    act(started, "ask", questions=[question()])
+    read = documents.current
+
+    def slow(*arguments):
+        time.sleep(0.05)
+        return read(*arguments)
+
+    monkeypatch.setattr(documents, "current", slow)
+    for number in (1, 2):
+        started.router.handle_callback(make_callback("documents:answer:1:" + str(number)))
+    started.router.wait_for_tasks()
+    assert len(rows(started, "edits")) == 1
+
+
+def test_questions_go_away_with_their_blocks(started, bot, model):
+    made = given(started, "add", after=1, texts=["Place:"])['new_blocks'][0]
+    act(started, "ask", questions=[question(made, "Where?", "Here"), question(4, "Who leads?", "A", "B")])
+    act(started, "undo")
+    assert [row['block'] for row in rows(started, "questions")] == [4]
+    model.script = [calls(("documents_remove", {'blocks': [4]})), [("answer", "Ok?")]]
+    say(started, "no leader")
+    press(started, bot.last.buttons[0][1])
+    assert rows(started, "questions") == []
+
+
+def test_a_choice_waits_until_the_assistant_is_free(chat, bot, model, monkeypatch):
+    send(chat, "New plan.docx", "pattern", "fill it in")
+    monkeypatch.setattr(llm, "answering", {1})
+    press(chat, "documents:pattern:1")
+    assert rows(chat, "documents") == [] and bot.last.text.endswith("⏳")
+    monkeypatch.setattr(llm, "answering", set())
+    press(chat, "documents:pattern:1")
+    assert "fill it in" in model.heard
 
 
 def test_a_skipped_place_is_not_called_blank_any_more(started, bot):
@@ -612,6 +741,36 @@ def test_pages_are_really_drawn(tmp_path):
     assert real_drawn(Document(pattern()), str(tmp_path), 10) == 1
     assert (tmp_path / "page01.png").read_bytes().startswith(b"\x89PNG")
     assert (tmp_path / "document.pdf").read_bytes().startswith(b"%PDF")
+
+
+def test_a_document_with_a_huge_picture_is_not_drawn(tmp_path):
+    header = b"IHDR" + (10000).to_bytes(4) + (7000).to_bytes(4) + b"\x08\x02\0\0\0"
+    picture = b"\x89PNG\r\n\x1a\n\0\0\0\r" + header + zlib.crc32(header).to_bytes(4) + b"\0\0\0\x01IDAT\0"
+    word = Document(pattern())
+    for name, content in (("note.emf", b"not a picture"), ("image1.png", picture)):
+        word.files.append((zipfile.ZipInfo("word/media/" + name), content))
+    with pytest.raises(documents.NotDrawn, match="too large - 10000x7000"):
+        real_drawn(word, str(tmp_path), 10)
+
+
+def test_documents_are_drawn_one_at_a_time(tmp_path, monkeypatch):
+    running, most = [], []
+
+    def run_slowly(*_arguments, **_options):
+        running.append(1)
+        most.append(len(running))
+        time.sleep(0.02)
+        running.pop()
+        return SimpleNamespace(returncode=0, stdout=b"1")
+
+    monkeypatch.setattr("subprocess.run", run_slowly)
+    word = Document(pattern())
+    threads = [threading.Thread(target=real_drawn, args=(word, str(tmp_path), 1)) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert most == [1, 1, 1, 1]
 
 
 def test_a_failed_drawing_says_why(tmp_path, monkeypatch):
