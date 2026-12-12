@@ -1,6 +1,6 @@
-pyTelegramBotAPI==4.37.1
+pyTelegramBotAPI==4.38.0
 requests==2.34.2
 PyYAML==6.0.4
 beautifulsoup4==4.15.0
-yt-dlp[curl-cffi]==2026.11.23
+yt-dlp[curl-cffi]==2026.12.6
 matplotlib==3.11.2
