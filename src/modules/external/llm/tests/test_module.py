@@ -19,8 +19,8 @@ whose = re.compile(r"^\[(?:The user|Użytkownik): [^\n]*]\n")
 stamp = re.compile(r"^\[(?:Now it is|Teraz jest): [^\n\]]*]\n")
 about = re.compile(r"^\[(?:What the modules know about the user|Co moduły wiedzą o użytkowniku):\n(.*?)]\n\n",
                    re.DOTALL)
-other_modules = ("bmi", "bodytracker", "breathalyser", "calculator", "calories", "counter", "drinktracker",
-                 "foodtracker")
+other_modules = ("bmi", "bodytracker", "breathalyser", "calculator", "calories", "counter", "documents",
+                 "drinktracker", "foodtracker")
 
 
 def unstamped(message: dict, clocks: list[str], contexts: list[str], users: list[str]) -> dict:

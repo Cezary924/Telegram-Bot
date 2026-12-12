@@ -5,6 +5,7 @@ reminder: true
 counter: true
 calculator: true
 llm: true
+documents: true
 bodytracker: true
 bmi: true
 calories: true

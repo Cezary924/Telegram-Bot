@@ -432,7 +432,8 @@ def test_a_delivered_message_says_so(services, module, person, user):
 
 def test_pictures_go_in_albums_of_ten_and_a_lone_one_as_a_photo(sending, services, tmp_path):
     pictures = [write_file(tmp_path, "%02d.jpg" % number) for number in range(11)]
-    sending.send_album(pictures)
+    sent = sending.send_album(pictures)
+    assert len(sent) == len(set(sent)) == 11
     assert [len(album) for album in services.bot.albums] == [10]
     assert [(file.kind, file.name) for file in services.bot.files] == [("photo", "10.jpg")]
 

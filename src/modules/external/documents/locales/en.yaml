@@ -1,0 +1,167 @@
+name: Documents
+description: Edits Word documents together with the assistant
+
+commands.documents: Open your documents
+
+how: Send me a Word file in the conversation and write what to change or fill in. You can add old documents for me to take information from
+privacy: The files go through Telegram, so they better not hold full personal data
+no_assistant: Documents work together with the assistant, and you do not have access to it yet
+pick:
+  text: Pick a document to come back to it.
+  page: Page {page} of {pages}, {total} in total
+previous: Previous
+next: Next
+document: Document
+labels:
+  name: Name
+  started: Started
+  changed: Last change
+  state: State
+  sources: Sources
+  keeping: Deleting old documents
+state:
+  working: in progress
+  questions: waiting for answers ({total})
+  sent: sent
+resume: Carry on with this document
+resumed: Back to the document {name}, write what comes next
+preview: Preview
+word: Word file
+pdf: PDF
+questions: Questions
+delete: Delete
+sure: Are you sure you want to delete this document with all its changes? The files sent in the chat will stay
+deleted: The document has been deleted
+gone: This document is not here anymore
+settings_button: Settings
+settings_text: Choose how long your drafts are kept when nothing changes in them
+keep_days: After {days} days
+keep_always: Never
+
+roles:
+  one: Should I work on this file, or is it an old document I only take information from?
+  many: Which file should I work on? I will write only in that one and take information from the rest.
+  pattern: Work on {name}
+  to_open: Old ones for {name}
+  all_old: All old, the other file comes next
+  only_read: Change nothing, just read
+  working_on: Working on
+  old: Old documents
+  reading: Only to read
+  waiting: Now send the file I should work on
+  note_pattern: The user picked with a button the file to work on - {name}. It is the document number {document}, it is already open and it is the only one that may be changed
+  note_old: The old documents are only sources of information - {names}
+  note_more: Old documents were added to it, only as sources of information - {names}
+  note_start: The text of the document and of the old documents is below. Write in everything that follows from them at once, unless the user asks for something else
+  note_alone: The text of the document is below. Do only what the user asks for in it, and when the user has not written what to change, ask about it
+  note_read: The user only wants these files read and talked about, change nothing in them. Read them with documents_read and the number of the file - {names}
+
+question:
+  check: What should I write in this place? My proposal is not in the old documents or in your messages
+  check_place: What should I write in {place}? My proposal is not in the old documents or in your messages
+  hint: Pick a proposal or write your own answer. You can ask me about something first too
+  typed: Write the answer. You can ask me about something first too
+  left: Questions left
+skip: Skip
+answered: Written {answer}
+skipped: Skipped
+all_answered: These were all the questions
+ready: Here is the preview. Write what to correct or take the finished file
+ready_part: Here are the first {shown} of {pages} pages, the PDF has all of them. Write what to correct or take the finished file
+no_preview: I could not prepare the preview, so I am sending the Word file
+replace_sure: Are you sure you want to change these ready texts in the document?
+replaced: The document has been changed
+remove_sure: Are you sure you want to remove this from the document?
+remove_rows_sure: Are you sure you want to remove the whole table rows with these texts?
+still_blank: Still empty
+
+old_format: This is the old Word format. Open this file in Word, save it as .docx and send it again
+unreadable: I could not download this file from Telegram
+broken: I could not open this file, it may be damaged or protected with a password
+
+wrong:
+  nothing_open: No document is open - the user can send a Word file or go back to a document from the list
+  no_file: There is no such Word file - {files}. Use the numbers of files given by the messages
+  not_read: First call documents_read without a file number - it gives the document and the old documents. Without it you do not know what is in them
+  ready_text: This is a ready text of the document - {text}. Leave it alone and write the content in the empty blocks from blank_blocks. When the user wants to change this very text, use documents_replace
+  unfounded: This number or date is not in the old documents or in the words of the user, so nothing was written. The user already gets a question about it with your proposal
+  unknown_numbers: These numbers are not in the old documents or in the words of the user - {numbers}. Write without them or ask
+  no_block: The document has no block {block} - read it again
+  no_row: The block {block} is not in a table
+  no_part: This file has only this many parts - {parts}
+  no_change: No change was given
+  no_question: The question is empty
+  no_fragment: The block {block} has no such fragment
+  no_undo: There is nothing left to undo
+  several_gaps: This block has several places to fill in - give the whole new text of the block, with what stands between them
+  merged_row: The row with the block {block} has cells merged vertically - only its texts can be changed
+  cells: Such a row cannot be added - it has this many cells - {cells} and cannot hold another table
+  row_or_not: This block is in a table. For a new row give as_row true and the texts of all its cells in order, the row has this many cells - {cells}. For another paragraph in the same cell give as_row false
+  few_cells: Give the texts of all the cells of the new row in order, with an empty text for an empty cell. The row has this many cells - {cells}
+  choices: This is a line with boxes to tick - {text}. Leave all the options in it and only change ☐ to ☒ by the chosen ones
+  last_row: These are all the rows of this table - a table needs at least one
+  section: The block {block} holds the page settings and cannot be removed - it can only be changed
+  number: The value of {name} must be between {low} and {high}
+  alignment: The alignment is left, center, right or justify
+  color: The color is six characters, for example FF0000
+  kind: The kind is one of these - {kinds}
+
+file: Word file number {file}, blocks - {blocks}, empty places - {blanks}. The beginning
+nothing_written: There is no text here
+asked: The user will see these questions with the proposals one by one under your answer - do not repeat them, just say briefly what is already done
+found_in_sources: These proposals stand in the old documents as they are, so they were written in without asking
+sent: The user gets it under your answer, with buttons to take the file - write one sentence at most
+sent_file: The user already has the file, there is nothing to press - write one sentence at most
+guide: Do what the user asks for. Match the information from the old documents by meaning, because the layout may be different, and copy it faithfully, times and numbers too. Write in everything that follows from them at once. Never make anything up - when something is missing, the sources differ or something may be out of date (a date, a year, a number), ask with documents_ask, about everything at once and with proposals. When the user asks about something instead of answering or wants a thing checked on the web, do it and leave the question open, and give better proposals with a new documents_ask. When they tell you to do the rest your way, write in the best proposals. Tell about changes only what the result of the tool confirmed. Pass over places for a signature and others to be filled in by hand with documents_skip. The questions and the preview come to the user on their own under your answer after every change, so do not copy the document in the answer
+read_apart: Read this file separately, giving its number
+to_do: The work is not finished. Still empty and without a question are the blocks - {blocks}. Write in what follows from the old documents, ask about the rest with documents_ask, pass over the place for a signature with documents_skip, and only then answer. Do not say something is written in when its block is on this list
+summary:
+  open: Open document {name}, number {id}. Before you change anything in it, call documents_read without a file number
+  at_hand: Open document {name}, number {id}. Its present text and the old documents are with the last message
+  sources: Sources - {total}, state - {state}
+  asking: The user now sees the question about the block {block} - {question}
+  choosing: The user is now to pick with a button which file to work on - {files}. Until they do, do not work on them, only ask them to pick
+
+actions:
+  list: Gives the user's documents that are in progress
+  open: Goes back to an earlier document and gives its text
+  read: Gives the open document with the numbers of blocks and all the changes, and the old documents along with it. When this text is already with the last message, do not call it again. With a file number it gives only that file. The cells of a table row are divided by a bar
+  fill: Writes texts into blocks of the open document, the look stays. Give the whole new text of the block with the label it already has, for example Date. A new line in the text is a new paragraph. Give all the blocks you can fill at once
+  replace: Changes ready texts of the open document when the user asks for it, for example corrects a title or a heading. The user confirms it with a button
+  ask: Asks the user about what is missing in the open document, with proposals to pick with a button. Give all the questions at once. A question about the same block replaces the previous one
+  skip: Leaves the given blocks empty - places for a signature and those the user does not want to fill in. It also closes the questions about them
+  add: Adds new paragraphs, for example another point of a list, or one new table row to the open document, after the given block
+  remove: Removes whole blocks or whole table rows from the open document
+  style: Changes the look of blocks of the open document or of a fragment of their text. Give only what should change. The present look is shown by documents_read with with_look
+  undo: Takes back the last change in the open document
+  send: Sends the open document to the user - a preview of the pages when they ask for it, because after changes it comes on its own, and the Word file or PDF only when they ask for it
+parameters:
+  name: The name of the document without an extension - only when the user gave it
+  document_id: The number of the document from the list
+  file: The number of a source file - leave it out to read the open document
+  part: Which part, counted from 1 - leave it out to get the first one
+  with_look: Whether to give the look of the blocks too - font, size, bold, alignment
+  changes: The blocks to fill in
+  block: The number of the block
+  text: The whole new text of the block, plain text without markup
+  questions: The questions to the user
+  question: A short question, clear without looking at the document
+  proposals: Two to four proposals, each one a text ready to be written in. When there is nothing to take them from, an empty list
+  blocks: The numbers of blocks
+  after: The number of the block the new content comes after
+  texts: The texts of the new paragraphs or of the cells of the new row in order
+  as_row: Whether it is a new table row below the row with this block, not paragraphs
+  like: The number of the block whose look is to be copied
+  whole_rows: Whether to remove the whole table rows these blocks are in
+  fragment: The exact fragment of the text of the block when the change is not about all of it
+  bold: Bold
+  italic: Italics
+  underline: Underline
+  size: The size of the font in points
+  font: The name of the font, for example Times New Roman. Give it only when the user asks for another font, and leave it out when the size or the underline changes
+  color: The color of the text as six characters, for example FF0000
+  alignment: The alignment - left, center, right or justify
+  space_before: The space before the paragraph in points
+  space_after: The space after the paragraph in points
+  line_spacing: The space between the lines, for example 1 or 1.5
+  kind: What to send - preview, word or pdf

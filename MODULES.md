@@ -367,8 +367,8 @@ ctx.remove_buttons(message_id)  # takes its buttons away and keeps the text, Fal
 ctx.log("Reminder set")  # "Reminder set: First (1)."
 ctx.retry(problem)  # the same screen again, with the problem above the question
 ctx.close_screen()  # closes the screen the user acted on, ending the flow
-ctx.send_file(path, "video")  # audio, document, photo, video or voice
-ctx.send_album(pictures)  # pictures as albums of up to ten
+ctx.send_file(path, "video")  # audio, document, photo, video or voice, gives the number of the message
+ctx.send_album(pictures)  # pictures as albums of up to ten, gives the numbers of the messages
 ctx.file_limit  # the largest file Telegram lets a bot upload
 ctx.download(file_id)  # the bytes of a file the person sent, None when Telegram refuses
 ctx.download_limit  # the largest file Telegram lets a bot download

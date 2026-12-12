@@ -36,6 +36,9 @@ pip install -r requirements.txt
 4. Zainstaluj [ffmpeg](https://ffmpeg.org/download.html). Serwisy, które oddają obraz i dźwięk w osobnych plikach - a
    takim jest YouTube - bez niego się nie pobiorą, podobnie jak nic, co ma przyjść jako mp3.
 
+5. Na Linuksie zainstaluj też czcionki Liberation, Carlito i Caladea. Podgląd dokumentów Worda rysuje nimi Times New
+   Roman, Arial, Calibri i Cambrię. Obraz Dockera ma już i ffmpeg, i czcionki.
+
 ## 🚀 Start
 
 1. Aby uruchomić Bota, wykonaj to polecenie będąc w głównym folderze:
@@ -69,6 +72,7 @@ Każda funkcja jest modułem - katalogiem, który Bot wczytuje przy starcie. Mod
 
 - Pobieranie filmów, muzyki i zdjęć 📥 (```/downloader```)
 - Asystent na lokalnym modelu językowym 🤖 (```/llm```)
+- Edycja dokumentów Worda z asystentem 📝 (```/documents```)
 - Przypomnienia 🔔 (```/reminder```)
 - Liczniki 🔢 (```/counter```)
 - Dziennik ciała ⚖️ (```/bodytracker```)

@@ -180,30 +180,32 @@ download_limit = 20 * 1024 * 1024
 album_limit = 10
 
 
-def send_file_to(services: Services, user_id: int, path: str, kind: str, caption: str) -> None:
+def send_file_to(services: Services, user_id: int, path: str, kind: str, caption: str) -> int:
     if kind not in file_senders:
         raise ValueError("Unknown kind of file: " + kind)
     bot = not_none(services.bot, "the bot is not built yet")
     with open(path, 'rb') as handle:
-        getattr(bot, file_senders[kind])(user_id, handle, caption=caption or None)
+        return getattr(bot, file_senders[kind])(user_id, handle, caption=caption or None).message_id
 
 
-def send_album_to(services: Services, user_id: int, pictures: list[str]) -> None:
+def send_album_to(services: Services, user_id: int, pictures: list[str]) -> list[int]:
     bot = not_none(services.bot, "the bot is not built yet")
+    sent = []
     for start in range(0, len(pictures), album_limit):
         group = pictures[start:start + album_limit]
         if len(group) == 1:
-            send_file_to(services, user_id, group[0], "photo", "")
+            sent.append(send_file_to(services, user_id, group[0], "photo", ""))
             continue
         handles = []
         try:
             for picture in group:
                 handles.append(open(picture, 'rb'))
             album: list = [telebot.types.InputMediaPhoto(telebot.types.InputFile(handle)) for handle in handles]
-            bot.send_media_group(user_id, album)
+            sent += [message.message_id for message in bot.send_media_group(user_id, album)]
         finally:
             for handle in handles:
                 handle.close()
+    return sent
 
 
 class Ctx:
@@ -357,11 +359,11 @@ class Ctx:
             if isinstance(view, View) else None
         return send_to(self._services, self.module.name, self.user.id, view, heading)
 
-    def send_file(self, path: str, kind: str = "document", caption: str = "") -> None:
-        send_file_to(self._services, self.user.id, path, kind, caption)
+    def send_file(self, path: str, kind: str = "document", caption: str = "") -> int:
+        return send_file_to(self._services, self.user.id, path, kind, caption)
 
-    def send_album(self, pictures: list[str]) -> None:
-        send_album_to(self._services, self.user.id, pictures)
+    def send_album(self, pictures: list[str]) -> list[int]:
+        return send_album_to(self._services, self.user.id, pictures)
 
     @property
     def file_limit(self) -> int:
