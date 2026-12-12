@@ -55,4 +55,8 @@ class Users:
         return row['total'] if row else 0
 
     def delete(self, user_id: int) -> None:
+        role = self.get_role(user_id)
         self._db.execute("DELETE FROM users WHERE id = ?;", (user_id, ))
+        if role == Role.BANNED:
+            self.save(user_id)
+            self.set_role(user_id, role)

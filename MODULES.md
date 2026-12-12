@@ -328,7 +328,8 @@ message_id = ctx.reply_live(text)  # a message the module can rewrite later, is_
 ctx.edit(message_id, text)  # rewrites it, False when Telegram refuses
 ctx.remove(message_id)  # deletes it, False when Telegram refuses
 ctx.remove_buttons(message_id)  # takes its buttons away and keeps the text, False when Telegram refuses
-ctx.log("Reminder set")  # "Reminder set: First (1)."
+ctx.log("Reminder set")  # "Reminder set: user 1."
+ctx.error("It failed", str(error))  # the same with a detail, its addresses cut down to the host
 ctx.retry(problem)  # the same screen again, with the problem above the question
 ctx.close_screen()  # closes the screen the user acted on, ending the flow
 ctx.send_file(path, "video")  # audio, document, photo, video or voice
@@ -340,10 +341,14 @@ with ctx.workspace() as path:  # a temporary directory, removed even after a fai
     ...
 ```
 
+> The log says what happened, never what the person wrote: no texts, names or values. Files older than 30 days are
+> removed, and deleting the data of a user deletes the entries about them.
+
 Internal modules get more:
 
 ```python
 ctx.users, ctx.settings, ctx.registry, ctx.config  # the core repositories and the configuration
+ctx.forget(user_id)  # deletes a user with the entries about them in the log, a ban stays
 ctx.access, ctx.can_use("reminder")  # who may use which module
 ctx.version  # the Bot version, read from git on start
 ctx.languages  # every language the Bot supports, as (code, label) pairs
@@ -466,6 +471,22 @@ wrap too; ```escape``` is for the rest of what a module glues together by hand. 
 already and is never escaped twice. Buttons and the Telegram command menu take plain text, and the core strips the
 markup from them itself.
 
+## 🌐 Web
+
+An address that came from a person, a page or the language model may lead into the local network. Such requests go
+through ```core.web```, which runs a small proxy inside the Bot. It looks the address up, refuses every one that is not
+public and connects to exactly the one it checked, also after a redirect:
+
+```python
+from core.web import Blocked, check_address, proxies, proxy_address
+
+check_address(url)  # raises Blocked with the key "address", "private" or "unreachable"
+session.proxies = proxies()  # for requests
+options['proxy'] = proxy_address()  # for anything else that takes the address of a proxy
+```
+
+> Addresses written in the code or in ```config.yaml``` do not need it.
+
 ## 📈 Charts
 
 ```core.chart``` draws charts in one style. ```canvas(title, unit, grid=)``` gives a ready canvas, and
@@ -547,7 +568,7 @@ youtube: false
 - every text is one bare line, with no quotes, line breaks, tags or Markdown,
 - callback names leave room for arguments within Telegram's 64 byte limit,
 - ```schema.sql``` creates objects carrying the module prefix only,
-- an external module imports only ```core.api```, ```core.chart``` and ```core.testing``` from the core, and from other
-  modules only those listed in ```requires``` or ```uses```,
+- an external module imports only ```core.api```, ```core.chart```, ```core.web``` and ```core.testing``` from the core, and
+  from other modules only those listed in ```requires``` or ```uses```,
 - every package the module imports outside its ```tests``` is named in its own ```requirements.txt```,
 - the module has a ```tests``` directory.

@@ -19,6 +19,7 @@ class Database:
         self._connection = sqlite3.connect(path, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON;")
+        self._connection.execute("PRAGMA secure_delete = ON;")
 
     def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -44,6 +45,14 @@ class Database:
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE ? ORDER BY name;",
             (prefix + "%", ))
         return [row['name'] for row in rows]
+
+    def copy_to(self, path: str) -> None:
+        copy = sqlite3.connect(path)
+        try:
+            with self._lock:
+                self._connection.backup(copy)
+        finally:
+            copy.close()
 
     def close(self) -> None:
         with self._lock:

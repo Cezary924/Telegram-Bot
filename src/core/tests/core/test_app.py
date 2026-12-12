@@ -1,8 +1,10 @@
+import json
 import os
 import sqlite3
 from datetime import datetime, timedelta
 
 import pytest
+import telebot
 
 from core import loader, paths
 from core.app import App, quiet_restart, stopped_key, told_key
@@ -18,6 +20,8 @@ from core.tests.conftest import fixtures_dir, fixtures_package
 def app(tmp_path, monkeypatch):
     monkeypatch.setattr(paths, "config_dir", str(tmp_path))
     monkeypatch.setattr(paths, "db_dir", str(tmp_path / "db"))
+    monkeypatch.setattr(paths, "log_dir", str(tmp_path / "log"))
+    monkeypatch.setattr(paths, "backup_dir", str(tmp_path / "backup"))
     monkeypatch.setattr(paths, "internal_modules_dir", os.path.join(fixtures_dir, "internal"))
     monkeypatch.setattr(paths, "external_modules_dir", os.path.join(fixtures_dir, "external"))
     monkeypatch.setattr(loader, "internal_package", fixtures_package + ".internal")
@@ -64,7 +68,33 @@ def test_module_schemas_are_applied(app):
 
 def test_jobs_reach_the_scheduler(app):
     app.load_modules()
-    assert app.scheduler.names() == ["module2.job1"]
+    assert app.scheduler.names() == ["module2.job1", "core.backup"]
+
+
+def test_a_due_backup_is_made_once(app):
+    app.back_up()
+    app.back_up()
+    assert len(app.services.backups.names()) == 1
+
+
+def test_a_failing_backup_is_told_once(app, bot, monkeypatch, capsys):
+    def refuse(_backups):
+        raise OSError("No space left on device")
+
+    app.storage.users.save(1, "First", "Last", "username")
+    app.storage.users.set_role(1, Role.ADMIN)
+    monkeypatch.setattr("core.backup.Backups.make", refuse)
+    app.back_up()
+    app.back_up()
+    assert bot.texts() == [app.catalog.text("core", "backup_failed", "en") + "\nOSError: No space left on device"]
+    assert printed(capsys).count("Could not make a backup - OSError.") == 1
+
+
+def test_the_beta_makes_no_backups_on_its_own(app):
+    beta = App(is_beta=True)
+    beta.load_modules()
+    assert "core.backup" not in beta.scheduler.names()
+    beta.storage.close()
 
 
 def test_commands_are_published_per_language(app):
@@ -116,6 +146,19 @@ def test_build_bot_wires_the_router(app):
     bot = app.build_bot()
     assert app.services.bot is bot
     assert bot.threaded and len(bot.message_handlers) == 1 and len(bot.callback_query_handlers) == 1
+
+
+def test_no_message_shows_a_preview_of_its_links(app, monkeypatch):
+    asked = []
+    monkeypatch.setattr(telebot.apihelper, "_make_request", lambda _token, name, params=None, **_rest:
+                        asked.append((name, json.loads((params or {})['link_preview_options'])))
+                        or make_message("text").json)
+    app.load_modules()
+    app.services.bot = None
+    bot = app.build_bot()
+    bot.send_message(1, "https://example.com")
+    bot.edit_message_text("https://example.com", 1, 100)
+    assert asked == [("sendMessage", {'is_disabled': True}), ("editMessageText", {'is_disabled': True})]
 
 
 def test_worker_threads_reach_the_bot(app, tmp_path):

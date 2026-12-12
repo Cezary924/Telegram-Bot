@@ -327,7 +327,8 @@ message_id = ctx.reply_live(tekst)  # wiadomość, którą moduł może potem pr
 ctx.edit(message_id, tekst)  # przepisuje ją, False gdy Telegram odmówi
 ctx.remove(message_id)  # usuwa ją, False gdy Telegram odmówi
 ctx.remove_buttons(message_id)  # zabiera jej przyciski, a tekst zostawia, False gdy Telegram odmówi
-ctx.log("Reminder set")  # "Reminder set: First (1)."
+ctx.log("Reminder set")  # "Reminder set: user 1."
+ctx.error("It failed", str(error))  # to samo ze szczegółem, adresy w nim skrócone do hosta
 ctx.retry(problem)  # ten sam ekran jeszcze raz
 ctx.close_screen()  # zamyka ekran, na którym użytkownik kliknął, kończąc przepływ
 ctx.send_file(path, "video")  # audio, document, photo, video albo voice
@@ -339,10 +340,14 @@ with ctx.workspace() as path:  # katalog tymczasowy, kasowany także po błędzi
     ...
 ```
 
+> Log mówi, co się stało, a nigdy, co ktoś napisał: żadnych treści, imion ani wartości. Pliki starsze niż 30 dni są
+> kasowane, a usunięcie danych użytkownika usuwa też wpisy o nim.
+
 Moduły wewnętrzne dostają więcej:
 
 ```python
 ctx.users, ctx.settings, ctx.registry, ctx.config  # repozytoria rdzenia i konfiguracja
+ctx.forget(user_id)  # usuwa użytkownika razem z wpisami o nim w logu, ban zostaje
 ctx.access, ctx.can_use("reminder")  # kto może korzystać z którego modułu
 ctx.version  # wersja Bota, odczytana z gita przy starcie
 ctx.languages  # wszystkie języki Bota, jako pary (kod, etykieta)
@@ -466,6 +471,22 @@ escapują to, co owijają; ```escape``` służy do reszty, którą moduł skleja
 znacznikiem i nigdy nie jest escapowany drugi raz. Przyciski i menu komend Telegrama przyjmują czysty tekst - rdzeń sam
 zdejmuje z nich znaczniki.
 
+## 🌐 Sieć
+
+Adres, który pochodzi od człowieka, ze strony albo od modelu językowego, może prowadzić do sieci lokalnej. Takie
+zapytania idą przez ```core.web```, czyli małe proxy wewnątrz Bota. Sprawdza ono, dokąd adres prowadzi, odmawia
+wszystkim niepublicznym i łączy się dokładnie z tym, który sprawdziło, także po przekierowaniu:
+
+```python
+from core.web import Blocked, check_address, proxies, proxy_address
+
+check_address(url)  # rzuca Blocked z kluczem "address", "private" albo "unreachable"
+session.proxies = proxies()  # dla requests
+options['proxy'] = proxy_address()  # dla wszystkiego innego, co przyjmuje adres proxy
+```
+
+> Adresy wpisane w kodzie albo w ```config.yaml``` tego nie potrzebują.
+
 ## 📈 Wykresy
 
 ```core.chart``` rysuje wykresy w jednym stylu. ```canvas(tytuł, jednostka, grid=)``` daje gotowe płótno, a
@@ -548,7 +569,7 @@ youtube: false
 - każdy tekst to jedna goła linijka, bez cudzysłowów, łamania linii, tagów i Markdownu,
 - nazwy callbacków zostawiają miejsce na argumenty w ramach limitu 64 bajtów Telegrama,
 - ```schema.sql``` tworzy wyłącznie obiekty z prefiksem modułu,
-- moduł zewnętrzny importuje z rdzenia tylko ```core.api```, ```core.chart``` i ```core.testing```, a z innych modułów
-  tylko te wypisane w ```requires``` albo ```uses```,
+- moduł zewnętrzny importuje z rdzenia tylko ```core.api```, ```core.chart```, ```core.web``` i ```core.testing```, a z innych
+  modułów tylko te wypisane w ```requires``` albo ```uses```,
 - każdy pakiet, który moduł importuje poza katalogiem ```tests```, jest wypisany w jego ```requirements.txt```,
 - moduł ma katalog ```tests```.

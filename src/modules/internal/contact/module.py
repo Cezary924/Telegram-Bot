@@ -38,5 +38,5 @@ def forward_report(ctx: AdvancedCtx) -> str:
         ctx.notify(admin['id'], ctx.text_for(admin['id'], "forwarded_to_admin",
                                              name=ctx.user.first_name, id=str(ctx.user.id))
                    + ":\n\n" + escape(ctx.text))
-    ctx.log("Report forwarded to the Admin", ctx.text)
+    ctx.log("Report forwarded to the Admin")
     return ctx.t("report_sent")

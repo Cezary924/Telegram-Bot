@@ -5,6 +5,7 @@ from threading import Thread
 
 import telebot
 
+from core.backup import wanted_at
 from core.config import Config
 from core.context import JobCtx, send_to
 from core.db.storage import Storage
@@ -24,6 +25,8 @@ from core.version import Version, read as read_version
 version_key = "version"
 stopped_key = "stopped_at"
 told_key = "stop_told"
+backup_failed_key = "backup_failed_for"
+backup_check_every = 5 * 60
 quiet_restart = 120.0
 
 
@@ -62,9 +65,25 @@ class App:
             self.scheduler.add(module.name + "." + job.name,
                                lambda handler=job.handler, given=job_ctx: handler(given),
                                job.interval, job.is_aligned)
+        if not self.config.is_beta:
+            self.scheduler.add("core.backup", self.back_up, backup_check_every, True)
+
+    def back_up(self) -> None:
+        if not self.services.backups.is_due():
+            return
+        try:
+            self.services.backups.make()
+        except Exception as error:
+            wanted = wanted_at(datetime.now()).isoformat()
+            if self.storage.state.get(backup_failed_key) == wanted:
+                return
+            self.storage.state.set(backup_failed_key, wanted)
+            print_error("Could not make a backup - " + type(error).__name__ + ".", str(error))
+            self.notify_admins("backup_failed", type(error).__name__ + ": " + without_secrets(str(error)))
 
     def build_bot(self) -> telebot.TeleBot:
-        bot = telebot.TeleBot(self.config.telegram_token, num_threads=self.config.worker_threads)
+        bot = telebot.TeleBot(self.config.telegram_token, num_threads=self.config.worker_threads,
+                              disable_web_page_preview=True)
         self.services.bot = bot
         self.router.register(bot)
         return bot

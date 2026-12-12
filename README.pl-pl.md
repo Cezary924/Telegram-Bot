@@ -24,9 +24,11 @@ pip install -r requirements.txt
    github_repo: nazwa_repo_github
    github_username: nazwa_uzytkownika_github
    telegram_username: nazwa_uzytkownika_telegram
+   telegram_id: id_uzytkownika_telegram
    ```
    > Nazwę użytkownika wpisz bez ```@```. Osoba, do której należy, zostaje pierwszym Administratorem Bota, o ile żadnego
-   > Administratora jeszcze nie ma.
+   > Administratora jeszcze nie ma. Pole ```telegram_id``` jest opcjonalne i bezpieczniejsze: gdy jest wpisane, nazwa
+   > przestaje się liczyć, bo nazwę może przejąć ktoś inny.
     - plik ```tokens.yaml``` w folderze *config* i wprowadź do niego poniższy kod:
    ```
    telegram: token_telegram
@@ -48,6 +50,16 @@ python src/bot.py
 > tokenu.
 
 2. Gotowe!
+
+## 💾 Kopie zapasowe
+
+W każdą niedzielę o 4 rano Bot pakuje bazę danych, ```config.yaml``` i ```modules.yaml``` do zipa w folderze *backup*.
+Trzyma wszystkie kopie z ostatniego miesiąca i po ostatniej z każdego z jedenastu wcześniejszych. Administrator może
+zrobić kopię w dowolnej chwili w ```/admin```.
+> Plik ```tokens.yaml``` nigdy nie trafia do kopii, więc tokeny trzymaj też gdzie indziej.
+
+Aby przywrócić kopię, zatrzymaj Bota, rozpakuj zip i przenieś ```bot.db``` do folderu *db*, a pliki konfiguracji do
+folderu *config*.
 
 ## 🧩 Moduły
 

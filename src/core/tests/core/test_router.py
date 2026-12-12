@@ -1,4 +1,5 @@
 import threading
+from types import SimpleNamespace
 
 import pytest
 import telebot
@@ -419,7 +420,7 @@ def test_a_normal_handler_runs_on_the_calling_thread(router, bot, settled):
 def test_a_failing_handler_does_not_kill_the_bot(router, bot, services, settled, capsys):
     router.handle_message(make_message("/boom"))
     assert bot.last.text == core_text(services, "error")
-    assert "Handler failed in 'module1' - RuntimeError." in printed(capsys)
+    assert "Handler failed in 'module1' - RuntimeError: user 1." in printed(capsys)
     router.handle_message(make_message("/command1"))
     assert bot.last.text == "text1"
 
@@ -509,7 +510,7 @@ def test_a_failing_matcher_is_skipped(router, bot, services, settled, capsys):
         0, type(services.registry.get("module1").matchers[0])(
             explode, broken_matcher, Role.GUEST, 99, 0, False))
     router.handle_message(make_message("value1"))
-    assert "Matcher failed in 'module1' - RuntimeError." in printed(capsys)
+    assert "Matcher failed in 'module1' - RuntimeError: user 1." in printed(capsys)
     assert bot.last.text == core_text(services, "unknown_message")
     services.registry.get("module1").matchers.pop(0)
 
@@ -723,9 +724,9 @@ def test_a_personal_matcher_sees_the_person_and_their_data(router, bot, services
 def named(tmp_path, services, bot):
     """A Router whose configuration names someone as the Bot owner."""
 
-    def build(username: str) -> Router:
+    def build(username: str, user_id: str = "") -> Router:
         (tmp_path / "config.yaml").write_text(
-            "bot_name: Bot\ntelegram_username: " + username + "\n", encoding='utf8')
+            "bot_name: Bot\ntelegram_username: " + username + "\ntelegram_id: " + user_id + "\n", encoding='utf8')
         services.config = Config()
         services.catalog.load_core()
         services.registry = Registry()
@@ -748,6 +749,19 @@ def test_a_leading_at_sign_and_letter_case_are_ignored(named, services):
 def test_somebody_else_is_not_promoted(named, services):
     named("someone").handle_message(make_message("/command1", user_id=7))
     assert services.storage.users.get_role(7) == Role.GUEST
+
+
+def test_the_id_in_the_config_matters_more_than_the_name(named, services):
+    router = named("username", "8")
+    router.handle_message(make_message("/command1", user_id=7))
+    assert services.storage.users.get_role(7) == Role.GUEST
+    router.handle_message(make_message("/command1", user_id=8))
+    assert services.storage.users.get_role(8) == Role.ADMIN
+
+
+def test_an_id_left_as_in_the_example_is_ignored(named, services):
+    named("username", "XYZ").handle_message(make_message("/command1", user_id=7))
+    assert services.storage.users.get_role(7) == Role.ADMIN
 
 
 def test_nobody_is_promoted_when_an_admin_is_already_there(named, services):
@@ -845,3 +859,34 @@ def test_closing_a_button_that_is_no_longer_the_screen_is_refused(router, servic
     router.handle_message(make_message("/menu"))
     router.handle_callback(make_callback("core:close", message_id=999))
     assert bot.last.text == core_text(services, "not_working_buttons")
+
+
+@pytest.mark.parametrize("text, kind", [
+    ("my secret diary", "text"), ("/command1 my secret", "/command1"), ("/my_secret", "unknown command"),
+    ("/", "unknown command")])
+def test_the_log_never_carries_what_was_written(router, settled, capsys, text, kind):
+    router.handle_message(make_message(text))
+    out = printed(capsys)
+    assert "Message (" + kind + "): user 1." in out
+    assert "secret" not in out and "First" not in out
+
+
+@pytest.mark.parametrize("data, button", [
+    ("module1:action1:80kg", "module1:action1"), ("core:close", "core:close"), ("module1:80kg", "unknown"),
+    ("80kg", "unknown")])
+def test_the_log_names_the_button_without_its_arguments(router, settled, capsys, data, button):
+    router.handle_callback(make_callback(data))
+    out = printed(capsys)
+    assert "Callback (" + button + "): user 1." in out and "80kg" not in out
+
+
+def test_too_many_tasks_of_one_person_are_refused(router, bot, services, settled, monkeypatch):
+    released = threading.Event()
+    monkeypatch.setattr("core.router.task_limit", 2)
+    person = router.load_user(not_none(make_message("hi").from_user))
+    other = router.load_user(not_none(make_message("hi", user_id=2).from_user))
+    for owner in (person, person, person, other):
+        router.start_task(module1, lambda _ctx: released.wait(5) and None, SimpleNamespace(user=owner), owner)
+    released.set()
+    router.wait_for_tasks()
+    assert [(one.chat_id, one.text) for one in bot.sent] == [(1, core_text(services, "too_many_tasks"))]

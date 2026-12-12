@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 from functools import cache
 from urllib.parse import urlparse
 
@@ -15,6 +16,7 @@ from yt_dlp.networking.impersonate import ImpersonateTarget
 from yt_dlp.utils import DownloadError, ExtractorError
 
 from core.api import Button, Ctx, Module, View, labelled
+from core.web import proxy_address, schemes
 
 module = Module(name="downloader", place=10, is_guarded=True,
                 icons={'name': "📥", 'format_video': "🎬", 'format_audio': "🎵", 'format_ask': "❓",
@@ -23,19 +25,21 @@ module = Module(name="downloader", place=10, is_guarded=True,
 
 priority = 20
 mark = "📥 "
-schemes = ("http", "https")
 leftovers = (".part", ".ytdl")
 name_template = "%(title).80B.%(ext)s"
-audio_format = "bestaudio/best"
+web_only = "[url^=http]"
+audio_format = "bestaudio" + web_only + "/best" + web_only
 sound_template = "%(artist).60B - %(track).80B.%(ext)s"
 thumbnails = (".jpg", ".jpeg", ".png", ".webp")
 top_bitrate = 192
 lowest_bitrate = 32
 fallback_heights = (1080, 720, 480, 360, 240, 144)
 redirects = 5
+downloading = threading.BoundedSemaphore(2)
 cookies_name = "cookies.txt"
 photo = "photo"
 photo_limit = 10 * 1024 * 1024
+page_limit = photo_limit + 1
 pictures_name = "pictures"
 tiktok_photo_pattern = re.compile(r"(tiktok\.com/@[^/?#]+/)photo/(\d+)")
 page_data_pattern = re.compile(r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>', re.DOTALL)
@@ -93,6 +97,7 @@ def clear(path: str) -> None:
 def build_options(path: str, limit: int, kind: str = video, cookies: str = "", is_lookup: bool = False) -> dict:
     options: dict[str, object] = {'quiet': True, 'noprogress': True, 'no_warnings': True, 'noplaylist': True,
                                   'outtmpl': os.path.join(path, name_template),
+                                  'proxy': proxy_address(),
                                   'http_headers': {'User-Agent': browser_agent},
                                   'cookiefile': cookies or os.path.join(path, cookies_name),
                                   'ignore_no_formats_error': is_lookup,
@@ -113,8 +118,8 @@ def build_options(path: str, limit: int, kind: str = video, cookies: str = "", i
 
 
 def video_format(height: int | None = None) -> str:
-    cap = "[height<=" + str(height) + "]" if height else ""
-    return "bv*" + cap + "+ba/b" + cap if has_ffmpeg() else "b" + cap + "[ext=mp4]/b" + cap
+    cap = web_only + ("[height<=" + str(height) + "]" if height else "")
+    return "bv*" + cap + "+ba" + web_only + "/b" + cap if has_ffmpeg() else "b" + cap + "[ext=mp4]/b" + cap
 
 
 def heights(info: dict) -> list[int]:
@@ -216,9 +221,9 @@ def best_picture(entry: dict) -> str | None:
 # noinspection PyTypeChecker
 def fetch_page(tool: YoutubeDL, url: str) -> bytes:
     try:
-        return tool.urlopen(Request(url, extensions={'impersonate': ImpersonateTarget("chrome")})).read()
+        return tool.urlopen(Request(url, extensions={'impersonate': ImpersonateTarget("chrome")})).read(page_limit)
     except RequestError:
-        return tool.urlopen(url).read()
+        return tool.urlopen(url).read(page_limit)
 
 
 def tiktok_pictures(tool: YoutubeDL, info: dict) -> list[str]:
@@ -329,7 +334,8 @@ def deliver(ctx: Ctx, url: str, kind: str) -> View | None:
     ctx.reply(View(text=ctx.t("working")))
     with ctx.workspace() as path:
         try:
-            pieces = download(url, path, ctx.file_limit, kind)
+            with downloading:
+                pieces = download(url, path, ctx.file_limit, kind)
         except Exception as error:
             ctx.error("Could not download - " + type(error).__name__ + hint(), str(error))
             return View(text=ctx.t("failed"))
@@ -356,7 +362,9 @@ def take_link(ctx: Ctx) -> View | None:
     if chosen(ctx) != ask:
         return deliver(ctx, url, chosen(ctx))
     with ctx.workspace() as path:
-        if has_only_pictures(path, url):
+        with downloading:
+            is_pictures = has_only_pictures(path, url)
+        if is_pictures:
             return deliver(ctx, url, video)
     asked = str(ctx.message.message_id) if ctx.message is not None else "0"
     ctx.state.set(link_prefix + asked, url)
