@@ -1,11 +1,13 @@
 import io
+import time
 import zipfile
 
 import pytest
+from lxml import etree
 
 from modules.external.documents.tests.paper import (cell, old_plan, packed, paper, paragraph, pattern, prompt, run,
                                                     space, strong, table)
-from modules.external.documents.word import Broken, Document, Wrong, gap, text_of_run, w, word14
+from modules.external.documents.word import Broken, Document, Wrong, gap, paragraph_limit, text_of_run, w, word14
 
 
 def reopened(word: Document) -> Document:
@@ -129,6 +131,55 @@ def test_a_replaced_label_is_not_added_to_the_old_one(text, expected):
     word = Document(pattern())
     word.replace(2, text)
     assert word.lines()[1] == expected and (2 in word.blanks()) is ("costs" not in text)
+
+
+@pytest.mark.parametrize("text, then", [("Subject: costs", "Subject: budget"), ("Subject:\ncosts", "budget")])
+def test_a_replaced_label_does_not_come_back(text, then):
+    word = Document(pattern())
+    word.replace(2, text)
+    word.fill(2, then)
+    assert word.block(2).text == then
+    word = Document(pattern())
+    word.replace(2, "Subject: costs")
+    assert word.lost(2, "Subject: budget") == "Subject: costs"
+
+
+wide = '<w:sectPr><w:pgSz w:orient="landscape"/></w:sectPr>'
+
+
+def test_a_page_section_outlives_changes():
+    def sections(changed: Document) -> list:
+        return list(reopened(changed).parts['word/document.xml'].iter(w("pgSz")))
+
+    content = paper(paragraph(run("First"), shape='<w:jc w:val="center"/>'), paragraph(run("Last"), shape=wide),
+                    paragraph(run("Next")))
+    word = Document(content)
+    word.style([2], {}, like=1)
+    assert len(sections(word)) == 1 and 'w:val="center"' in etree.tostring(word.blocks[2].paragraph).decode()
+    for change, text in ((word.fill, "a\nb"), (word.replace, "Subject:\ncosts"), (word.fill, "c\nd")):
+        change(2, text)
+        assert len(sections(word)) == 1
+        with pytest.raises(Wrong, match="section"):
+            word.remove([2])
+
+
+def test_two_tables_do_not_become_one():
+    word = Document(paper(table([cell(paragraph(run("a")))]), paragraph(run("b")), table([cell(paragraph(run("c")))]),
+                          paragraph(run("d"))))
+    word.remove([2])
+    assert word.lines().count("[table]") == 2 and word.blocks[2].text == ""
+
+
+def test_long_repeated_text_is_written_at_once():
+    word = Document(paper(paragraph(run("Topic: " + "yes no " * 5000))))
+    started = time.monotonic()
+    word.fill(1, "no yes " * 5000)
+    assert word.blocks[1].text == "no yes " * 5000 and time.monotonic() - started < 5
+
+
+def test_a_paragraph_without_an_end_is_refused():
+    with pytest.raises(Broken, match="too long"):
+        Document(paper(paragraph(run("a" * (paragraph_limit + 1)))))
 
 
 def test_entities_are_not_resolved(tmp_path):

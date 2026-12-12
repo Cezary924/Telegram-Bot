@@ -19,6 +19,8 @@ word14 = "{http:" + "//schemas.microsoft.com/office/word/2010/wordml}"
 unpacked_limit = 100 * 1024 * 1024
 marks_limit = 1000000
 blocks_limit = 10000
+paragraph_limit = 50000
+compared_limit = 1000000
 gap = re.compile(r"[.…_]{4,}|_{3,}|…{2,}|\u2002{3,}")
 token = re.compile(r"[.…_]{3,}|\u2002{3,}|\w+|\s|[^\w\s]")
 bolded = re.compile(r"\*\*(.+?)\*\*", re.DOTALL)
@@ -195,6 +197,12 @@ def mark_look(paragraph):
     return look
 
 
+def differences(before: list[str], after: list[str]) -> list[tuple[str, int, int, int, int]]:
+    if len(before) * len(after) > compared_limit:
+        return [("replace", 0, len(before), 0, len(after))]
+    return SequenceMatcher(None, before, after, autojunk=False).get_opcodes()
+
+
 def write(paragraph, text: str) -> list:
     text, strong = without_marks(text)
     pieces = split_runs(paragraph)
@@ -203,8 +211,7 @@ def write(paragraph, text: str) -> list:
     starts = [0]
     for each in before:
         starts.append(starts[-1] + len(each))
-    for kind, begin, finish, start, end in reversed(
-            SequenceMatcher(None, before, after, autojunk=False).get_opcodes()):
+    for kind, begin, finish, start, end in reversed(differences(before, after)):
         if kind == "equal":
             continue
         low, high = starts[begin], starts[finish]
@@ -256,7 +263,8 @@ def broken(paragraph) -> list:
             etree.SubElement(mark, w("br"))
             continue
         follower = bare_copy(made[-1])
-        for section in made[-1].findall(w("pPr") + "/" + w("sectPr")):
+        section = section_of(made[-1])
+        if section is not None:
             follower[0].append(section)
         following = list(mark.itersiblings())
         mark.getparent().remove(mark)
@@ -341,13 +349,19 @@ def reshape(shape, wanted: dict) -> None:
         put(shape, "spacing", shape_order, line=round(wanted['line_spacing'] * 240), lineRule="auto")
 
 
+def section_of(paragraph):
+    return paragraph.find(w("pPr") + "/" + w("sectPr"))
+
+
 def copy_look(source, target) -> None:
-    shape, own = source.find(w("pPr")), target.find(w("pPr"))
+    shape, own, section = source.find(w("pPr")), target.find(w("pPr")), section_of(target)
     if own is not None:
         target.remove(own)
     if shape is not None:
         target.insert(0, deepcopy(shape))
         drop(target[0], "sectPr")
+    if section is not None:
+        child_of(target, "pPr").append(section)
     look = next((run.find(w("rPr")) for run in runs_of(source) if text_of_run(run).strip()), mark_look(source))
     for run in runs_of(target):
         drop(run, "rPr")
@@ -467,6 +481,8 @@ class Document:
                 yield from self.walked(node, cell)
 
     def add(self, paragraph, place: str, cell=None) -> Block:
+        if len(text_of(paragraph)) > paragraph_limit:
+            raise Broken("has too long a paragraph")
         self.last += 1
         self.blocks[self.last] = Block(self.last, paragraph, deepcopy(paragraph), place, cell)
         return self.blocks[self.last]
@@ -514,10 +530,15 @@ class Document:
             dressed(block, *each)
 
     def replace(self, number: int, text: str) -> None:
-        self.fill(number, text, bool(gap.search(text) or is_label(text) or labelled.match(text)))
+        is_exact = bool(gap.search(text) or is_label(text) or labelled.match(text))
+        self.fill(number, text, is_exact)
         block = self.block(number)
-        if len(block.made) == 1 and (is_label(block.text) or gap.search(block.text)):
+        if is_exact and len(block.made) == 1:
             block.original, block.is_filled = deepcopy(block.paragraph), False
+        elif is_exact:
+            block.original, section = wiped(block.paragraph), section_of(block.made[-1])
+            if section is not None:
+                child_of(block.original, "pPr").append(deepcopy(section))
 
     @staticmethod
     def shown(paragraph) -> str:
@@ -576,11 +597,13 @@ class Document:
         for number in numbers:
             block = self.block(number)
             holder = block.paragraph.getparent()
-            if block.paragraph.find(w("pPr") + "/" + w("sectPr")) is not None:
+            if any(section_of(each) is not None for each in block.paragraphs):
                 raise Wrong("section", block=number)
             kept = [each for each in holder if not any(each is one for one in block.paragraphs)
                     and each.tag in (w("p"), w("tbl"), w("sdt"))]
-            if not any(each.tag == w("p") for each in kept) or holder.tag == w("tc") and kept[-1].tag == w("tbl"):
+            around = (block.paragraph.getprevious(), block.paragraphs[-1].getnext())
+            if not any(each.tag == w("p") for each in kept) or holder.tag == w("tc") and kept[-1].tag == w("tbl") or \
+                    all(each is not None and each.tag == w("tbl") for each in around):
                 holder.replace(block.paragraph, emptied := wiped(block.paragraph))
                 block.paragraph, block.original, block.is_filled = emptied, deepcopy(emptied), True
             else:

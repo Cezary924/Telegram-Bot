@@ -395,7 +395,7 @@ ctx.notify(user_id, view)  # writes to another user as a notification
 > External modules do not have these attributes at all.
 
 A background job handler takes a ```JobCtx``` instead: ```db```, ```t(key, language)```, ```language_of(user_id)```,
-```send(user_id, view)``` and ```log```.
+```state_of(user_id)```, ```send(user_id, view)``` and ```log```.
 
 ## 🤝 Working with other modules
 

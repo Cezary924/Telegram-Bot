@@ -1,5 +1,5 @@
 CREATE TABLE IF NOT EXISTS module_documents_documents (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     name TEXT NOT NULL,
     file_id TEXT NOT NULL,
@@ -13,7 +13,7 @@ CREATE TABLE IF NOT EXISTS module_documents_documents (
 );
 
 CREATE TABLE IF NOT EXISTS module_documents_files (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     document_id INTEGER REFERENCES module_documents_documents(id) ON DELETE CASCADE,
     role TEXT NOT NULL,

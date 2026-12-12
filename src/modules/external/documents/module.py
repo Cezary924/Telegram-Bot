@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import re
@@ -50,10 +51,17 @@ look_names = ("bold", "italic", "underline", "size", "font", "color", "alignment
 look_limits = {'size': (4, 96), 'space_before': (0, 200), 'space_after': (0, 200), 'line_spacing': (0.5, 4)}
 color_pattern = re.compile(r"#?([0-9A-Fa-f]{6})")
 counted = re.compile(r"^\s*\d+[.)]\s+", re.MULTILINE)
-months = [("stycz", "january"), ("lut", "february"), ("mar", "march"), ("kwie", "april"), ("maj", "may"),
-          ("czerw", "june"), ("lip", "july"), ("sierp", "august"), ("wrze", "september"), ("paźdz", "october"),
-          ("listop", "november"), ("grud", "december")]
-month_pattern = re.compile(r"\d\s*(?:st|nd|rd|th)?\s+(?:of\s+)?([^\W\d_]{3,})|\b([^\W\d_]{3,})\s+\d", re.IGNORECASE)
+months = {name: number for number, names in enumerate((
+    "styczeń stycznia styczniu sty january jan", "luty lutego lutym lut february feb", "marzec marca marcu mar march",
+    "kwiecień kwietnia kwietniu kwi april apr", "maj maja maju may", "czerwiec czerwca czerwcu cze june jun",
+    "lipiec lipca lipcu lip july jul", "sierpień sierpnia sierpniu sie august aug",
+    "wrzesień września wrześniu wrz september sept sep", "październik października październiku paź october oct",
+    "listopad listopada listopadzie lis november nov", "grudzień grudnia grudniu gru december dec"), 1)
+    for name in names.split()}
+month_names = "(" + "|".join(sorted(months, key=len, reverse=True)) + ")"
+month_pattern = re.compile(r"(?<![\d:.,/])\d{1,2}(?:st|nd|rd|th)?[ \xa0]+(?:of[ \xa0]+)?" + month_names + r"\b|\b"
+                           + month_names + r"\b\.?[ \xa0]+(?:\d{1,2}|\d{4})(?![\d:])", re.IGNORECASE)
+namesakes = ("may", "Maja")
 years_around = 2
 forbidden = re.compile(r"[\\/:*?\"<>|\x00-\x1f]+")
 unwritable = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
@@ -189,14 +197,14 @@ def edit(word: Document, kind: str, data: dict) -> list[int]:
     return []
 
 
-def version_of(ctx: Ctx, number: int) -> str:
-    row = ctx.db.query_one("SELECT MAX(id) AS last FROM " + table(ctx, "edits") + " WHERE document_id = ?;", (number,))
-    return str(number) + ":" + str(row['last'] if row is not None else None)
+def version_of(ctx: Ctx, row: sqlite3.Row) -> str:
+    content = json.dumps([row['id'], row['file_id'], row['created_at'], edits_of(ctx, row['id'])], ensure_ascii=False)
+    return hashlib.sha256(content.encode()).hexdigest()
 
 
-def current(ctx: Ctx, row: sqlite3.Row) -> Document:
-    word = loaded(ctx, row['file_id'])
-    for kind, data in edits_of(ctx, row['id']):
+def current(ctx: Ctx, row: sqlite3.Row, undone: int = 0) -> Document:
+    word, edits = loaded(ctx, row['file_id']), edits_of(ctx, row['id'])
+    for kind, data in edits[:len(edits) - undone]:
         edit(word, kind, data)
     return word
 
@@ -409,10 +417,9 @@ def turn(ctx: Ctx) -> str:
 
 
 def numbers_in(text: str) -> set[int]:
-    names = [found.casefold() for pair in month_pattern.findall(text) for found in pair if found]
     return {int(found) for found in re.findall(r"\d+", text)} | \
-        {number for number, (polish, english) in enumerate(months, 1)
-         if any(name.startswith(polish) or len(name) >= 3 and english.startswith(name) for name in names)}
+        {months[found.casefold()] for pair in month_pattern.findall(text) for found in pair
+         if found and found not in namesakes}
 
 
 def words_in(text: str) -> set[str]:
@@ -618,14 +625,14 @@ def act_replace(ctx: Ctx, changes: list[dict]) -> Outcome:
         return Outcome.refused(explained(ctx, error))
     lines = [italic(shortened(old, question_size) or "-") + " → " + italic(shortened(new, question_size) or "-")
              for old, new in zip(before, after)]
-    basis = version_of(ctx, row['id'])
+    basis = version_of(ctx, row)
     return Outcome.ask(ctx.t("replace_sure") + "\n\n" + listed(ctx, lines),
                        lambda: recorded(ctx, row, basis, "replace", {'changes': wanted}), after_work, basis)
 
 
 @one_by_one
 def recorded(ctx: Ctx, row: sqlite3.Row, basis: str, kind: str, data: dict) -> str:
-    if version_of(ctx, row['id']) != basis:
+    if version_of(ctx, row) != basis:
         return ctx.t("core:assistant.outdated")
     word = current(ctx, row)
     changed(ctx, row, word, kind, data)
@@ -736,7 +743,7 @@ def act_remove(ctx: Ctx, blocks: list[int], whole_rows: bool | None) -> Outcome:
     except (Broken, Unreachable, Wrong) as error:
         return Outcome.refused(explained(ctx, error))
     lines = [italic(shortened(text, question_size)) for text in gone_texts if text.strip()]
-    basis = version_of(ctx, row['id'])
+    basis = version_of(ctx, row)
     question = ctx.t("remove_rows_sure" if whole_rows else "remove_sure")
     return Outcome.ask(question + "\n\n" + listed(ctx, lines or ["-"]),
                        lambda: recorded(ctx, row, basis, kind, data), after_work, basis)
@@ -777,18 +784,19 @@ def act_undo(ctx: Ctx) -> Outcome:
     row = opened(ctx)
     if row is None:
         return Outcome.refused(ctx.t("wrong.nothing_open"))
-    removed = ctx.db.execute("DELETE FROM " + table(ctx, "edits") + " WHERE id = (SELECT MAX(id) FROM "
-                             + table(ctx, "edits") + " WHERE document_id = ?);", (row['id'],)).rowcount
-    if not removed:
+    if not edits_of(ctx, row['id']):
         return Outcome.refused(ctx.t("wrong.no_undo"))
-    touch(ctx, row['id'])
     try:
-        forget_missing(ctx, row['id'], current(ctx, row))
+        word = current(ctx, row, undone=1)
     except (Broken, Unreachable) as error:
         return Outcome.refused(explained(ctx, error))
+    ctx.db.execute("DELETE FROM " + table(ctx, "edits") + " WHERE id = (SELECT MAX(id) FROM " + table(ctx, "edits") +
+                   " WHERE document_id = ?);", (row['id'],))
+    touch(ctx, row['id'])
+    forget_missing(ctx, row['id'], word)
     ctx.log("Document " + str(row['id']) + " changed - undo")
     outcome = overview(ctx, row)
-    return Outcome.done(outcome.result, view=after_work) if outcome.status == "done" else outcome
+    return Outcome.done(outcome.result if outcome.status == "done" else standing(ctx, row, word), view=after_work)
 
 
 @module.action("send", parameters={'kind': str, 'name': str}, optional=["name"], is_step=True)

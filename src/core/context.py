@@ -423,6 +423,9 @@ class JobCtx:
     def language_of(self, user_id: int) -> str:
         return self._services.storage.settings.get_language(user_id)
 
+    def state_of(self, user_id: int) -> UserState:
+        return UserState(self._services, self.module.name, user_id)
+
     def t(self, key: str, language: str, /, **values) -> Html:
         return self._services.catalog.text(self.module.name, key, language, **values)
 

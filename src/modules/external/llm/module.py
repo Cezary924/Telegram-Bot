@@ -19,7 +19,8 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 import requests
 from bs4 import BeautifulSoup
 
-from core.api import Action, Button, Ctx, Html, JobCtx, Module, Outcome, View, bold, escape, italic, labelled, plain
+from core.api import Action, Button, Ctx, Html, JobCtx, Module, Outcome, UserState, View, bold, escape, italic, \
+    labelled, plain
 
 module = Module(name="llm", place=20, is_guarded=True, is_assistant=True,
                 config_keys=["llm_url", "llm_model", "llm_prompt"], tokens=["llm_key", "firecrawl_key"],
@@ -196,9 +197,17 @@ def turn_of(ctx: Ctx) -> str:
     return ctx.state.get(turn_key) or ""
 
 
+def kept_in(state: UserState, key: str) -> dict:
+    try:
+        kept = json.loads(state.get(key) or "{}")
+    except ValueError:
+        return {}
+    return kept if isinstance(kept, dict) else {}
+
+
 @module.expose("said")
 def said_by_person(ctx: Ctx) -> str:
-    kept = json.loads(ctx.state.get(said_key) or "{}")
+    kept = kept_in(ctx.state, said_key)
     return kept['text'] if kept.get('conversation') == current(ctx) else ""
 
 
@@ -208,7 +217,7 @@ def is_busy(ctx: Ctx) -> bool:
 
 
 def held(ctx: Ctx) -> dict:
-    kept = json.loads(ctx.state.get(held_key) or "{}")
+    kept = kept_in(ctx.state, held_key)
     is_fresh = kept.get('at', "") > (datetime.now() - timedelta(seconds=work_continue_within)).isoformat()
     return kept if is_fresh else {'items': [], 'words': []}
 
@@ -236,7 +245,7 @@ def go_on(ctx: Ctx, words: str) -> None:
 
 
 def work_title(ctx: Ctx) -> str:
-    kept = json.loads(ctx.state.get(work_key) or "{}")
+    kept = kept_in(ctx.state, work_key)
     return kept['title'] if kept.get('conversation') == current(ctx) else ""
 
 
@@ -1279,6 +1288,12 @@ def gone(ctx: Ctx) -> View:
     return View(text=ctx.t("gone"))
 
 
+def forget_words(state: UserState, conversation: int | None) -> None:
+    for key in (said_key, work_key):
+        if kept_in(state, key).get('conversation') == conversation:
+            state.delete(key)
+
+
 def forget(ctx: Ctx, number: int | None = None) -> int:
     only = " AND conversation = ?" if number is not None else ""
     removed = ctx.db.execute("DELETE FROM " + table(ctx) + " WHERE user_id = ?" + only + ";",
@@ -1286,6 +1301,7 @@ def forget(ctx: Ctx, number: int | None = None) -> int:
     if number is None or number == current(ctx):
         for key in (last_key, said_key, held_key, work_key):
             ctx.state.delete(key)
+    forget_words(ctx.state, number)
     return removed
 
 
@@ -1538,5 +1554,6 @@ def forget_old(ctx: JobCtx) -> None:
         if days and row['last'] < (now - timedelta(days=days)).isoformat(timespec="seconds"):
             removed += ctx.db.execute("DELETE FROM " + table(ctx) + " WHERE user_id = ? AND conversation = ?;",
                                       (row['user_id'], row['conversation'])).rowcount
+            forget_words(ctx.state_of(row['user_id']), row['conversation'])
     if removed:
         ctx.log("Forgot " + str(removed) + " old messages")

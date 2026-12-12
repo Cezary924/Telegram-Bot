@@ -1,4 +1,5 @@
 import json
+import re
 import threading
 import time
 import zipfile
@@ -367,9 +368,42 @@ def test_agreeing_after_another_change_does_nothing(started, bot, model):
     assert lines(started)[6] == "[row] 7: Opening | 8: ten minutes"
 
 
+def test_agreeing_does_not_touch_another_document_with_the_same_number(started, bot, model):
+    asked_to_replace(started, model, 7, "Start")
+    agreed = bot.last.buttons[0][1]
+    bot.downloads["other"] = pattern()
+    started.storage.database.execute("UPDATE module_documents_documents SET file_id = 'other';")
+    press(started, agreed)
+    assert rows(started, "edits") == []
+
+
+def test_agreeing_after_an_undo_and_another_change_does_nothing(started, bot, model):
+    act(started, "fill", changes=[{'block': 8, 'text': "five minutes"}])
+    asked_to_replace(started, model, 7, "Start")
+    agreed = bot.last.buttons[0][1]
+    started.storage.database.execute("UPDATE module_documents_edits SET data = '{\"changes\": [[8, \"long\"]]}';")
+    press(started, agreed)
+    assert len(rows(started, "edits")) == 1
+
+
+def test_an_undo_that_cannot_read_the_file_changes_nothing(started, monkeypatch):
+    for text in ("five minutes", "ten minutes"):
+        act(started, "fill", changes=[{'block': 8, 'text': text}])
+
+    def lost(*_):
+        raise documents.Unreachable("no file")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(documents, "loaded", lost)
+        assert act(started, "undo").status == "refused" and len(rows(started, "edits")) == 2
+    with monkeypatch.context() as broken:
+        broken.setattr(documents, "sources_read", lost)
+        assert "blank_blocks" in given(started, "undo") and len(rows(started, "edits")) == 1
+
+
 def test_a_change_made_while_agreeing_is_not_written_over(started):
     ctx, row = ctx_of(started), rows(started, "documents")[0]
-    basis = documents.version_of(ctx, 1)
+    basis = documents.version_of(ctx, row)
     act(started, "fill", changes=[{'block': 8, 'text': "five minutes"}])
     assert "Something has changed" in documents.recorded(ctx, row, basis, "remove", {'blocks': [1]})
     assert len(rows(started, "edits")) == 1
@@ -432,6 +466,24 @@ def test_the_month_of_a_date_is_checked_too(chat, bot, read, value, is_written):
     press(chat, "documents:pattern:1")
     act(chat, "read")
     assert (given(chat, "fill", changes=[{'block': 8, 'text': value}])['written'] == [8]) is is_written
+
+
+@pytest.mark.parametrize("text, months", [
+    ("10:00 Maria Nowak", set()), ("10:00 Mark Smith", set()), ("10\nMark Smith", set()), ("5 Marek", set()),
+    ("10 markers", set()), ("10:00 June Smith", set()), ("June 10:00", set()), ("10 may come", set()),
+    ("5 Maja Nowak", set()), ("7 maja", {5}), ("May 12", {5}), ("12 MAY", {5}), ("w marcu 2026", {3}),
+    ("the 3rd of March", {3}), ("5 Sept", {9}), ("5 paź 2026", {10}), ("Monday 10 June", {6})])
+def test_only_names_of_months_count_as_months(text, months):
+    digits = {int(found) for found in re.findall(r"\d+", text)}
+    assert documents.numbers_in(text) == digits | months
+
+
+def test_a_row_for_a_person_with_the_name_of_a_month_is_added(started, model):
+    for name in ("Maria Nowak", "Mark Smith"):
+        model.script = [calls(("documents_add", {'after': 7, 'texts': ["10:00", name], 'as_row': True})),
+                        [("answer", "Ok")]]
+        say(started, "add a row for " + name + " at 10:00")
+        assert "new_blocks" in model.results[-1]['result']
 
 
 def test_a_number_nobody_proposed_is_asked_about_again(started, model):

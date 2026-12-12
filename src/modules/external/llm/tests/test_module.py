@@ -958,6 +958,29 @@ def test_everyone_is_forgotten_after_their_own_time(chat, bot, model):
     assert conversations_of(chat, user_id=3) == [1]
 
 
+@pytest.mark.parametrize("is_by_hand", [True, False])
+def test_the_words_of_a_forgotten_conversation_go_with_it(chat, bot, model, is_by_hand):
+    say(chat, "my number is 4711")
+    state = chat.storage.module_state
+    state.set(1, "llm", "work", '{"conversation": 1, "title": "Plan"}')
+    press(chat, "llm:fresh")
+    assert "4711" in state.get(1, "llm", "said")
+    if is_by_hand:
+        press(chat, "llm:delete_confirmed:1")
+    else:
+        chat.storage.database.execute("UPDATE module_llm_messages SET created_at = '2020-01-01T10:00:00';")
+        forget_old(chat)
+    assert state.get(1, "llm", "said") is None and state.get(1, "llm", "work") is None
+
+
+@pytest.mark.parametrize("kept", ["\nfill it in", "[]", "4711"])
+def test_what_cannot_be_read_from_the_state_is_passed_over(chat, bot, model, kept):
+    for key in ("said", "held", "work"):
+        chat.storage.module_state.set(1, "llm", key, kept)
+    say(chat, "hello")
+    assert bot.last.text == "Hello there"
+
+
 def test_a_conversation_counts_from_its_last_message(chat, bot, model):
     add_conversation(chat, 1, "started long ago", days_ago=100)
     add_conversation(chat, 1, "still going", days_ago=1)
