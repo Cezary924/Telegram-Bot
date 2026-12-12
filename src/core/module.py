@@ -73,23 +73,55 @@ class ViewHandler:
     title: str = ""
 
 
+def schema(kind, describe: Callable[[str], str], optional: tuple[str, ...] = ()) -> dict:
+    if isinstance(kind, list):
+        return {'type': "array", 'items': schema(kind[0], describe)}
+    if isinstance(kind, dict):
+        return {'type': "object", 'properties': {name: schema(each, describe) | {'description': describe(name)}
+                                                 for name, each in kind.items()},
+                'required': [name for name in kind if name not in optional]}
+    return {'type': parameter_types[kind]}
+
+
+def is_parameter(name: str, kind) -> bool:
+    if not parameter_pattern.fullmatch(name):
+        return False
+    if isinstance(kind, list):
+        return len(kind) == 1 and is_parameter(name, kind[0])
+    if isinstance(kind, dict):
+        return bool(kind) and all(is_parameter(inner, each) for inner, each in kind.items())
+    return kind in parameter_types
+
+
+def names_in(parameters: Mapping) -> list[str]:
+    names = []
+    for name, kind in parameters.items():
+        names.append(name)
+        while isinstance(kind, list):
+            kind = kind[0]
+        if isinstance(kind, dict):
+            names.extend(names_in(kind))
+    return names
+
+
 @dataclass(frozen=True)
 class Outcome:
     status: str
     result: str | list | dict = ""
     then: Callable[[], str] | None = None
+    view: View | Callable | None = None
 
     @classmethod
-    def done(cls, result: str | list | dict) -> "Outcome":
-        return cls("done", result)
+    def done(cls, result: str | list | dict, view: View | Callable | None = None) -> "Outcome":
+        return cls("done", result, view=view)
 
     @classmethod
     def refused(cls, problem: str) -> "Outcome":
         return cls("refused", problem)
 
     @classmethod
-    def ask(cls, question: str, then: Callable[[], str]) -> "Outcome":
-        return cls("asking", question, then)
+    def ask(cls, question: str, then: Callable[[], str], view: View | Callable | None = None) -> "Outcome":
+        return cls("asking", question, then, view)
 
 
 @dataclass(frozen=True)
@@ -97,18 +129,24 @@ class Action:
     name: str
     handler: Callable
     tool: str
-    parameters: dict[str, type]
+    parameters: dict
     description: str
     role: Role
     is_confirmed: bool
     optional: tuple[str, ...] = ()
+    is_step: bool = False
+    when: Callable | None = None
 
     @staticmethod
     def key(parameter: str) -> str:
         return "parameters." + parameter
 
-    def type_of(self, parameter: str) -> str:
-        return parameter_types[self.parameters[parameter]]
+    @property
+    def names(self) -> list[str]:
+        return names_in(self.parameters)
+
+    def schema(self, describe: Callable[[str], str]) -> dict:
+        return schema(self.parameters, lambda name: describe(self.key(name)), self.optional)
 
 
 @dataclass(frozen=True)
@@ -270,15 +308,17 @@ class Module:
 
         return decorator
 
-    def action(self, name: str, parameters: Mapping[str, type] | None = None, description: str | None = None,
-               role: Role = Role.GUEST, is_confirmed: bool = False, optional: list[str] | None = None) -> Callable:
+    def action(self, name: str, parameters: Mapping | None = None, description: str | None = None,
+               role: Role = Role.GUEST, is_confirmed: bool = False, optional: list[str] | None = None,
+               is_step: bool = False, when: Callable | None = None) -> Callable:
         if not action_pattern.fullmatch(name):
             raise ValueError("Action name must be lowercase letters, digits and underscores: " + name)
         if any(action.name == name for action in self.actions):
             raise ValueError("Module '" + self.name + "' declares action '" + name + "' twice")
         for parameter, kind in (parameters or {}).items():
-            if not parameter_pattern.fullmatch(parameter) or kind not in parameter_types:
+            if not is_parameter(parameter, kind):
                 raise ValueError("Action '" + name + "' in '" + self.name + "' has a wrong parameter: " + parameter)
+        for parameter in names_in(parameters or {}):
             if "user" in parameter.split("_"):
                 raise ValueError("Action '" + name + "' in '" + self.name + "' acts only for the user who asks, "
                                  "it cannot take: " + parameter)
@@ -286,9 +326,14 @@ class Module:
             if parameter not in (parameters or {}):
                 raise ValueError("Action '" + name + "' in '" + self.name + "' has no parameter: " + parameter)
 
+        if when is not None and len(optional or []) != len(parameters or {}):
+            raise ValueError("Action '" + name + "' in '" + self.name + "' runs on its own, so it cannot require "
+                             "parameters")
+
         def decorator(handler: Callable) -> Callable:
             self.actions.append(Action(name, handler, self.name + "_" + name, dict(parameters or {}),
-                                       description or "actions." + name, role, is_confirmed, tuple(optional or [])))
+                                       description or "actions." + name, role, is_confirmed, tuple(optional or []),
+                                       is_step, when))
             return handler
 
         return decorator

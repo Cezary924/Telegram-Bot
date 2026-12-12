@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from core.api import Ctx, JobCtx, Module, Outcome, Role, User
+from core.api import Button, Ctx, JobCtx, Module, Outcome, Role, User, View
 from core.testing import make_callback, make_message, not_none, printed
 from modules.external.llm import module as llm
 
@@ -583,6 +583,46 @@ def test_a_choice_is_used_only_once(chat, bot, model):
     chat.router.handle_callback(make_callback("llm:pick:new:200", message_id=choice))
     chat.router.wait_for_tasks()
     assert len(model.asked) == 2
+
+
+def keep(app, title: str, conversation: int | None = None) -> int:
+    partner = Module(name="partner", requires=["llm"])
+    return Ctx(app.services, partner, User(1, "First", "Last", "username", Role.GUEST, "en", True)).ask(
+        "llm", "keep", title, conversation)
+
+
+def test_a_conversation_with_work_open_carries_on_for_a_day(chat, bot, model):
+    say(chat, "first")
+    assert keep(chat, "Plan <5a>") == 1
+    last_written(chat, 23 * 60)
+    say(chat, "second")
+    assert [one['content'] for one in model.asked[-1]] == ["first", "Hello there", "second"]
+    last_written(chat, 25 * 60)
+    say(chat, "third", message_id=200)
+    assert bot.last.text.endswith("Back to <i>Plan &lt;5a&gt;</i> or start a new conversation?")
+    press(chat, "llm:pick:new:200")
+    assert model.asked[-1] == [{'role': "user", 'content': "third"}]
+    last_written(chat, 61)
+    say(chat, "fourth")
+    assert model.asked[-1] == [{'role': "user", 'content': "fourth"}]
+
+
+def test_a_module_brings_back_the_conversation_its_work_belongs_to(chat, model):
+    say(chat, "first")
+    keep(chat, "Plan")
+    press(chat, "llm:fresh")
+    say(chat, "second")
+    assert keep(chat, "Plan", 1) == 1
+    say(chat, "third")
+    assert [one['content'] for one in model.asked[-1]] == ["first", "Hello there", "third"]
+
+
+def test_work_whose_conversation_is_gone_gets_a_new_one(chat, model):
+    say(chat, "first")
+    press(chat, "llm:delete_confirmed:1")
+    assert keep(chat, "Plan", 1) == 2
+    say(chat, "second")
+    assert model.asked[-1] == [{'role': "user", 'content': "second"}] and stored(chat)[-1][0] == 2
 
 
 def test_the_new_conversation_button_starts_over(chat, bot, model):
@@ -1947,3 +1987,56 @@ def test_the_web_rules_come_with_the_web_tools_only(chat, bot, model, monkeypatc
     monkeypatch.setattr(llm, "offered", lambda ctx: [pair for pair in offered(ctx) if pair[0].name != "llm"])
     say(chat, "again")
     assert "With the web tools" not in model.systems[-1] and "With the tools you act" in model.systems[-1]
+
+
+# ----- longer work of other modules -----
+
+@pytest.fixture
+def notes(chat):
+    found = Module(name="notes", requires=["llm"])
+
+    @found.action("step", is_step=True)
+    def step(_ctx) -> Outcome:
+        return Outcome.done("ok")
+
+    @found.action("show")
+    def show(_ctx) -> Outcome:
+        return Outcome.done("ok", view=View("Look", heading=None, buttons=[Button("Press", "press")]))
+
+    @found.action("sure", is_confirmed=True)
+    def sure(_ctx) -> Outcome:
+        return Outcome.ask("Sure?", lambda: "Did it", view=lambda ctx: View("After " + str(ctx.user.id), heading=None))
+
+    chat.registry.add(found)
+    return chat
+
+
+def test_steps_of_longer_work_do_not_use_up_the_rounds(notes, model):
+    model.script = [calls(("notes_step", {})) for _ in range(llm.tool_rounds + 4)]
+    say(notes, "work")
+    assert len(model.asked) == llm.tool_rounds + 5
+    model.script, model.answer = [], calls(("notes_step", {}))
+    model.asked.clear()
+    say(notes, "work")
+    assert len(model.asked) == llm.tool_rounds + llm.step_rounds + 2
+
+
+def test_what_a_module_shows_comes_below_the_answer_with_its_own_buttons(notes, bot, model):
+    model.script = [calls(("notes_show", {}), ("notes_show", {})), [("answer", "Here")]]
+    say(notes, "show me")
+    assert [message.text for message in bot.sent[-2:]] == ["Here", "Look"]
+    assert bot.last.buttons == [("Press", "notes:press")] and loud(bot) == ["Look"]
+
+
+def test_a_thing_shown_without_a_word_is_answer_enough(notes, bot, model):
+    model.script = [calls(("notes_show", {})), []]
+    say(notes, "show me")
+    assert answers(bot) == ["Look"]
+
+
+def test_what_a_module_shows_after_a_confirmed_action_waits_for_the_button(notes, bot, model):
+    model.script = [calls(("notes_sure", {})), [("answer", "Press")]]
+    say(notes, "do it")
+    assert "After 1" not in [message.text for message in bot.sent]
+    press(notes, bot.last.buttons[0][1])
+    assert bot.last.text == "After 1" and bot.edited[-1].text.endswith("Did it")

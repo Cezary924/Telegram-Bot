@@ -3,6 +3,7 @@ import pytest
 from core.module import Exposed, Module, Outcome
 from core.roles import Role
 from core.testing import not_none
+from core.ui.view import View
 
 
 def handler(ctx):
@@ -235,7 +236,25 @@ def test_an_action_is_recorded_with_its_tool_name(module):
     assert action.parameters == {'parameter1': str, 'parameter2': int}
     assert (action.description, action.key("parameter1")) == ("actions.action1", "parameters.parameter1")
     assert action.role == Role.GUEST and action.is_confirmed
-    assert (action.type_of("parameter1"), action.type_of("parameter2")) == ("string", "integer")
+    assert action.schema(lambda key: "about " + key) == {
+        'type': "object", 'required': ["parameter1", "parameter2"],
+        'properties': {'parameter1': {'type': "string", 'description': "about parameters.parameter1"},
+                       'parameter2': {'type': "integer", 'description': "about parameters.parameter2"}}}
+
+
+def test_an_action_can_take_lists_and_lists_of_things(module):
+    module.action("action1", parameters={'numbers': [int], 'items': [{'text': str, 'tags': [str]}]},
+                  optional=["numbers"], is_step=True)(handler)
+    action = module.actions[0]
+    assert action.is_step and action.names == ["numbers", "items", "text", "tags"]
+    found = action.schema(lambda key: key)
+    assert found['required'] == ["items"]
+    assert found['properties']['numbers'] == {'type': "array", 'items': {'type': "integer"},
+                                              'description': "parameters.numbers"}
+    assert found['properties']['items']['items'] == {
+        'type': "object", 'required': ["text", "tags"],
+        'properties': {'text': {'type': "string", 'description': "parameters.text"},
+                       'tags': {'type': "array", 'items': {'type': "string"}, 'description': "parameters.tags"}}}
 
 
 def test_an_action_runs_without_asking_by_default(module):
@@ -251,7 +270,9 @@ def test_only_a_declared_parameter_can_be_optional(module):
         module.action("action2", parameters={'parameter1': str}, optional=["parameter2"])
 
 
-@pytest.mark.parametrize("parameters", [{'Wrong': str}, {'parameter1': list}, {'parameter1': dict}])
+@pytest.mark.parametrize("parameters", [{'Wrong': str}, {'parameter1': list}, {'parameter1': dict}, {'parameter1': []},
+                                        {'parameter1': [str, int]}, {'parameter1': [{}]},
+                                        {'parameter1': [{'Wrong': str}]}])
 def test_an_action_takes_only_simple_parameters(module, parameters):
     with pytest.raises(ValueError):
         module.action("action1", parameters=parameters)
@@ -261,6 +282,8 @@ def test_an_action_takes_only_simple_parameters(module, parameters):
 def test_an_action_cannot_reach_another_user(module, parameter):
     with pytest.raises(ValueError):
         module.action("action1", parameters={parameter: int})
+    with pytest.raises(ValueError):
+        module.action("action1", parameters={'items': [{parameter: int}]})
     module.action("action2", parameters={'username_hint': str})(handler)
 
 
@@ -281,9 +304,18 @@ def test_the_context_is_declared_once(module):
 
 def test_outcomes_say_what_happened():
     assert Outcome.done([1]) == Outcome("done", [1])
+    shown = View("b")
+    assert Outcome.done("a", view=shown).view is shown and Outcome.ask("a", str, view=shown).view is shown
     assert Outcome.refused("problem1") == Outcome("refused", "problem1")
     asked = Outcome.ask("question1", lambda: "done1")
     assert (asked.status, asked.result, not_none(asked.then)()) == ("asking", "question1", "done1")
+
+
+def test_an_action_that_runs_on_its_own_requires_nothing(module):
+    module.action("action1", parameters={'number': int}, optional=["number"], when=bool)(handler)
+    assert module.actions[0].when is bool
+    with pytest.raises(ValueError):
+        module.action("action2", parameters={'number': int}, when=bool)
 
 
 def test_an_exposed_function_is_recorded(module):

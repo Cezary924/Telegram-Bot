@@ -3,7 +3,9 @@ import pytest
 from core.context import Ctx, User
 from core.module import Module, Outcome
 from core.roles import Role
-from core.testing import not_none, printed
+from core.testing import FakeBot, not_none, printed
+from core.ui.keyboard import Button
+from core.ui.view import View
 
 
 def person(role: Role = Role.GUEST) -> User:
@@ -45,6 +47,10 @@ def notes(saved):
     def broken(_ctx) -> Outcome:
         raise RuntimeError("bug")
 
+    @module.action("mark", parameters={'places': [{'line': int, 'words': [str]}]})
+    def mark(_ctx, places: list[dict]) -> Outcome:
+        return Outcome.done(places)
+
     @module.context()
     def summary(_ctx) -> str:
         return "\n".join("line &lt;" + str(number) + "&gt;" for number in range(8)) + "\n\n"
@@ -69,7 +75,7 @@ def test_only_a_module_that_declared_it_reaches_the_assistant(services):
 
 def test_the_actions_are_those_of_modules_the_user_may_use(assistant, services, user):
     assert [action.tool for _, action in assistant.actions()] == ["notes_add", "notes_rename", "notes_count",
-                                                                  "notes_touch", "notes_broken"]
+                                                                  "notes_touch", "notes_broken", "notes_mark"]
     services.storage.access.allow(user, "notes", False)
     assert assistant.actions() == []
     assert [module.name for module in assistant.modules()] == ["talker"]
@@ -162,3 +168,41 @@ def test_an_optional_argument_left_out_comes_as_none(assistant):
 def test_a_required_argument_is_still_required_beside_optional_ones(assistant):
     assert assistant.act("notes", "rename", {'count': 2}) == Outcome.refused(
         "These arguments do not fit, the action takes text (string), count (integer, optional)")
+
+
+def test_the_things_in_a_list_are_checked_too(assistant):
+    places = [{'line': "3", 'words': ["a"], 'more': "x"}, {'line': 4, 'words': []}]
+    assert assistant.act("notes", "mark", {'places': places}).result == [{'line': 3, 'words': ["a"]},
+                                                                         {'line': 4, 'words': []}]
+    assert assistant.act("notes", "mark", {'places': []}) == Outcome.done([])
+
+
+@pytest.mark.parametrize("places", ["a", {'line': 1}, ["a"], [{'line': 1}], [{'line': "a", 'words': []}],
+                                    [{'line': 1, 'words': "a"}], [{'line': 1, 'words': [["a"]]}]])
+def test_a_list_that_does_not_fit_is_refused(assistant, places):
+    assert assistant.act("notes", "mark", {'places': places}) == Outcome.refused(
+        "These arguments do not fit, the action takes places ([{line: integer, words: [string, ...]}, ...])")
+
+
+def test_a_view_is_shown_as_the_module_it_belongs_to(assistant, services):
+    services.bot = FakeBot()
+    assert assistant.show("notes", View("text1", buttons=[Button("button1", "action1")]))
+    assert services.bot.last.buttons == [("button1", "notes:action1")] and services.bot.last.text.endswith("text1")
+
+
+def test_a_view_can_be_built_when_it_is_shown(assistant, services, capsys):
+    services.bot = FakeBot()
+    assert assistant.show("notes", lambda ctx: View("for " + str(ctx.user.id)))
+    assert services.bot.last.text.endswith("for 1")
+    assert not assistant.show("notes", lambda ctx: None) and not assistant.show("notes", failing)
+    assert len(services.bot.sent) == 1 and "Showing a view failed in 'notes' - ZeroDivisionError." in printed(capsys)
+
+
+def test_an_action_is_due_when_its_module_says_so(assistant, services, user, notes, capsys):
+    for name, when in (("ready", lambda ctx: ctx.user.id == 1), ("late", lambda ctx: None), ("faulty", failing)):
+        notes.action(name, when=when)(lambda ctx: Outcome.done(""))
+    due = {action.name: assistant.is_due(notes, action) for action in notes.actions[-4:]}
+    assert due == {'mark': False, 'ready': True, 'late': False, 'faulty': False}
+    assert "Action failed in 'notes' - ZeroDivisionError." in printed(capsys)
+    services.storage.access.allow(user, "notes", False)
+    assert not assistant.is_due(notes, notes.actions[-3])

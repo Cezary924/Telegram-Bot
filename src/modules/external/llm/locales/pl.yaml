@@ -9,6 +9,7 @@ new: Nowa rozmowa
 fresh_done: Zaczęła się nowa rozmowa
 continue: Kontynuuj
 ask: Ostatnia wiadomość była {minutes} minut temu. Kontynuować tamtą rozmowę czy zacząć nową?
+ask_work: Wracamy do {title} czy zaczynamy nową rozmowę?
 waiting: Analizuję
 writing: Piszę
 thinking: Myślę

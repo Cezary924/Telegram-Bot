@@ -89,7 +89,7 @@ def check_locales(module: Module) -> list[str]:
             problems.append("command '" + command.name + "' has no description key '" +
                             command.description + "'")
     for action in module.actions:
-        for key in [action.description] + [action.key(parameter) for parameter in action.parameters]:
+        for key in [action.description] + [action.key(parameter) for parameter in action.names]:
             if key not in expected:
                 problems.append("action '" + action.name + "' has no text '" + key + "'")
     return problems

@@ -13,6 +13,7 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from functools import partial
+from typing import Callable
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import requests
@@ -35,6 +36,8 @@ module = Module(name="llm", place=20, is_guarded=True, is_assistant=True,
 priority = -100
 continue_within = 15 * 60
 ask_within = 60 * 60
+work_continue_within = 24 * 60 * 60
+work_ask_within = 30 * 24 * 60 * 60
 history_messages = 20
 history_characters = 10000
 edit_every = 3.0
@@ -47,6 +50,7 @@ timeouts = (10, 900)
 conversation_key = "conversation"
 window_key = "window"
 last_key = "last_at"
+work_key = "work"
 thinking_key = "thinking"
 pending_prefix = "pending."
 page_size = 8
@@ -66,6 +70,7 @@ description_size = 300
 album_wait = 1.5
 convert_timeout = 120
 tool_rounds = 6
+step_rounds = 20
 kept_size = 2000
 seen_key = "seen"
 seen_size = 50
@@ -163,6 +168,28 @@ def fresh(ctx: Ctx) -> int:
     ctx.state.set(conversation_key, str(number))
     ctx.state.set(last_key, datetime.now().isoformat(timespec="seconds"))
     return number
+
+
+@module.expose("keep")
+def keep_open(ctx: Ctx, title: str, conversation: int | None = None) -> int:
+    if conversation is not None:
+        if conversation_of(ctx, conversation) is None:
+            conversation = fresh(ctx)
+        ctx.state.set(conversation_key, str(conversation))
+        ctx.state.set(last_key, datetime.now().isoformat(timespec="seconds"))
+    number = conversation or current(ctx)
+    ctx.state.set(work_key, json.dumps({'conversation': number, 'title': title}, ensure_ascii=False))
+    return number
+
+
+@module.expose("conversation")
+def conversation_now(ctx: Ctx) -> int:
+    return current(ctx)
+
+
+def work_title(ctx: Ctx) -> str:
+    kept = json.loads(ctx.state.get(work_key) or "{}")
+    return kept['title'] if kept.get('conversation') == current(ctx) else ""
 
 
 def remember(ctx: Ctx, conversation: int, role: str, content: str) -> int:
@@ -673,6 +700,10 @@ def bare(ctx: Ctx, key: str) -> str:
     return plain(ctx.t(key))
 
 
+def bare_of(ctx: Ctx, found: Module, key: str) -> str:
+    return bare(ctx, found.name + ":" + key)
+
+
 def is_open(ctx: Ctx, name: str) -> bool:
     return ctx.state.get(off_prefix + name) != "1"
 
@@ -690,13 +721,7 @@ def offered(ctx: Ctx) -> list[tuple[Module, Action]]:
 def tools_for(ctx: Ctx, actions: list[tuple[Module, Action]]) -> list[dict]:
     return [{'type': "function",
              'function': {'name': action.tool, 'description': bare(ctx, found.name + ":" + action.description),
-                          'parameters': {'type': "object",
-                                         'properties': {name: {'type': action.type_of(name),
-                                                               'description': bare(ctx, found.name + ":" +
-                                                                                   action.key(name))}
-                                                        for name in action.parameters},
-                                         'required': [name for name in action.parameters
-                                                      if name not in action.optional]}}}
+                          'parameters': action.schema(partial(bare_of, ctx, found))}}
             for found, action in actions]
 
 
@@ -776,7 +801,7 @@ def forget_pending(ctx: Ctx) -> None:
 
 
 def perform(ctx: Ctx, conversation: int, found: Module, action: Action, call: dict, done: list[tuple],
-            asking: dict[str, View]) -> dict:
+            asking: dict[str, View], showing: dict[str, View | Callable]) -> dict:
     arguments = arguments_of(call)
     outcome = ctx.assistant.act(found.name, action.name, arguments)
     asked = action.tool + ":" + str(outcome.result)
@@ -791,6 +816,8 @@ def perform(ctx: Ctx, conversation: int, found: Module, action: Action, call: di
         asking[asked] = View(text=str(outcome.result), heading=title, columns=2,
                              buttons=[Button(ctx.t("core:yes_button"), "confirm", key),
                                       Button(ctx.t("core:no_button"), "cancel", key)])
+    if outcome.view is not None and outcome.status == "done":
+        showing[found.name] = outcome.view
     said = told(outcome)
     done.append((action.tool, arguments, said, call['id']))
     ctx.log("Action " + action.tool + " " + said['status'])
@@ -873,6 +900,20 @@ def delivered(ctx: Ctx, thinking: str, answer: str) -> list[str]:
     return parts[:-1] + [parts[-1] + folded(ctx, thinking, message_limit - len(parts[-1]) - 100)]
 
 
+def exchanged(calls: list[dict], results: list[dict]) -> list[dict]:
+    return [{'role': "assistant", 'content': None, 'tool_calls': [wired(call) for call in calls]}] + \
+        [{'role': "tool", 'tool_call_id': call['id'], 'name': call['name'],
+          'content': json.dumps(result, ensure_ascii=False, default=str)} for call, result in zip(calls, results)]
+
+
+def done_ahead(ctx: Ctx, found: Module, action: Action) -> list[dict]:
+    if not ctx.assistant.is_due(found, action):
+        return []
+    outcome = ctx.assistant.act(found.name, action.name, {})
+    ctx.log("Action " + action.tool + " done ahead")
+    return exchanged([{'id': "call_" + uuid.uuid4().hex[:8], 'name': action.tool, 'arguments': "{}"}], [told(outcome)])
+
+
 def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: list[dict]) -> None:
     actions = offered(ctx)
     tools = {action.tool: (found, action) for found, action in actions}
@@ -890,14 +931,15 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
         messages[spoken[0]]['content'] = whom(ctx) + messages[spoken[0]]['content']
         if attached:
             messages[spoken[-1]]['content'] = [{'type': "text", 'text': messages[spoken[-1]]['content']}] + attached
-    rounds, failures, done, asking = [{'thinking': "", 'answer': ""}], [], [], {}
+    rounds, failures, done, asking, showing = [{'thinking': "", 'answer': ""}], [], [], {}, {}
 
     def read() -> None:
-        is_waiting, is_refused = False, False
+        is_waiting, is_refused, steps = False, False, 0
         try:
-            for number in range(tool_rounds + 2):
+            messages.extend(message for found, action in actions for message in done_ahead(ctx, found, action))
+            for number in range(tool_rounds + step_rounds + 2):
                 calls: list[dict] = []
-                may_call, has_answer = number < tool_rounds and not is_waiting and not is_refused, False
+                may_call, has_answer = number - steps < tool_rounds and not is_waiting and not is_refused, False
                 for kind, piece in stream(ctx, messages, thinks, described):
                     latest = rounds[-1]
                     if isinstance(piece, list):
@@ -912,15 +954,14 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
                 if not calls or (not may_call and (has_answer or is_refused)):
                     return
                 if may_call:
-                    results = [perform(ctx, conversation, *tools[call['name']], call, done, asking) for call in calls]
+                    results = [perform(ctx, conversation, *tools[call['name']], call, done, asking, showing)
+                               for call in calls]
+                    steps += steps < step_rounds and all(tools[call['name']][1].is_step for call in calls)
                     is_waiting = all(result['status'] == "pending_confirmation" for result in results)
                 else:
                     results = [{'status': "refused", 'problem': bare(ctx, "prompt.answer_now")} for _ in calls]
                     is_refused = True
-                messages.append({'role': "assistant", 'content': None, 'tool_calls': [wired(call) for call in calls]})
-                messages.extend({'role': "tool", 'tool_call_id': call['id'], 'name': call['name'],
-                                 'content': json.dumps(result, ensure_ascii=False, default=str)}
-                                for call, result in zip(calls, results))
+                messages.extend(exchanged(calls, results))
         except Exception as error:
             failures.append(error)
 
@@ -937,10 +978,11 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
             shown += 1
             live, edited = ctx.reply_live(live_text(ctx, "", "", frame), is_silent=True), time.monotonic()
             continue
-        showing = rounds[shown]
-        if live is not None and (not showing['answer'] or time.monotonic() - edited >= edit_every):
-            ctx.edit(live, live_text(ctx, showing['thinking'], showing['answer'], frame))
+        newest = rounds[shown]
+        if live is not None and (not newest['answer'] or time.monotonic() - edited >= edit_every):
+            ctx.edit(live, live_text(ctx, newest['thinking'], newest['answer'], frame))
             edited = time.monotonic()
+    is_last = not asking and not showing
     answers = [] if failures else [each['answer'].strip() for each in rounds if each['answer'].strip()]
     for tool, arguments, said, called in done:
         remember_action(ctx, conversation, tool, arguments, said, called)
@@ -948,9 +990,12 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
         remember(ctx, conversation, "assistant", "\n\n".join(answers))
     if failures:
         ctx.error("The language model did not answer - " + type(failures[0]).__name__, str(failures[0]))
-        finish(ctx, live, [ctx.t("failed")], is_final=not asking)
+        finish(ctx, live, [ctx.t("failed")], is_final=is_last)
+    elif not answers and showing and not asking:
+        if live is not None:
+            ctx.remove(live)
     elif not answers:
-        finish(ctx, live, [ctx.t("confirm" if asking else "empty")], is_final=not asking)
+        finish(ctx, live, [ctx.t("confirm" if asking else "empty")], is_final=is_last)
     else:
         left = rounds[shown:]
         ending = max(index for index, each in enumerate(left) if index == 0 or each['answer'].strip())
@@ -958,12 +1003,14 @@ def talk(ctx: Ctx, conversation: int, asked: int, live: int | None, attached: li
             target = live if index == 0 else None
             if each['answer'].strip():
                 finish(ctx, target, delivered(ctx, each['thinking'], each['answer']),
-                       is_final=index == ending and not asking)
+                       is_final=index == ending and is_last)
             elif target is not None:
-                finish(ctx, target, [ctx.t("empty")], is_final=index == ending and not asking)
+                finish(ctx, target, [ctx.t("empty")], is_final=index == ending and is_last)
         ctx.log("Answered in conversation " + str(conversation))
     for view in asking.values():
         ctx.reply(view)
+    for name, view in showing.items():
+        ctx.assistant.show(name, view)
 
 
 def finish(ctx: Ctx, live: int | None, parts: list[str], is_final: bool = True) -> None:
@@ -1037,9 +1084,10 @@ def take_message(ctx: Ctx) -> View | None:
     if not items:
         return None
     since = seconds_since(ctx)
-    if since is None or since > ask_within:
+    title = work_title(ctx)
+    if since is None or since > (work_ask_within if title else ask_within):
         return answer_in(ctx, fresh(ctx), items)
-    if since < continue_within:
+    if since < (work_continue_within if title else continue_within):
         return answer_in(ctx, current(ctx), items)
     asked = str(ctx.message.message_id) if ctx.message is not None else "0"
     ctx.state.set(pending_prefix + asked, json.dumps(items, ensure_ascii=False))
@@ -1049,7 +1097,8 @@ def take_message(ctx: Ctx) -> View | None:
 @module.view("choice")
 def choice(ctx: Ctx, asked: str = "", minutes: int = 0) -> View:
     asked = asked or (ctx.arguments[-1] if ctx.arguments else "")
-    return View(text=ctx.t("ask", minutes=minutes),
+    title = work_title(ctx)
+    return View(text=ctx.t("ask_work", title=italic(title)) if title else ctx.t("ask", minutes=minutes),
                 buttons=[Button(ctx.t("continue"), "pick", "continue", asked),
                          Button(ctx.t("new"), "pick", "new", asked)],
                 argument=asked, columns=2)
@@ -1086,15 +1135,20 @@ def settle(ctx: Ctx, is_confirmed: bool) -> View | None:
         return View(ctx.t("core:not_working_buttons"), heading=None)
     if is_confirmed:
         outcome = ctx.assistant.act(pending['module'], pending['action'], pending['arguments'], is_confirmed=True)
+        view = outcome.view
         said = told(outcome) | ({'status': "confirmed"} if outcome.status == "done" else {})
         text = str(outcome.result)
     else:
-        said = {'status': "cancelled", 'summary': plain(pending['question'])}
+        view, said = None, {'status': "cancelled", 'summary': plain(pending['question'])}
         text = pending['question'] + "\n\n" + ctx.t("cancelled")
     shown = bold(Html(pending['title']), ":") + "\n\n" + text
     remember_action(ctx, pending['conversation'], pending['tool'], pending['arguments'], said)
     ctx.log("Action " + pending['tool'] + " " + said['status'])
-    return None if ctx.edit(ctx.message.message_id, shown) else View(shown, heading=None)
+    if not ctx.edit(ctx.message.message_id, shown):
+        ctx.reply(View(shown, heading=None))
+    if view is not None:
+        ctx.assistant.show(pending['module'], view)
+    return None
 
 
 # ----- history -----

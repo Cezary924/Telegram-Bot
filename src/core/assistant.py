@@ -1,15 +1,27 @@
-from core.context import User, create_context, is_available
+from typing import Callable
+
+from core.context import User, create_context, heading_for, is_available, send_to
 from core.i18n import core_namespace
 from core.log import print_error
-from core.module import Action, Module, Outcome
+from core.module import Action, Module, Outcome, parameter_types
 from core.services import Services
 from core.ui.html import plain
+from core.ui.view import View
+from core.utils import not_none
 
 context_lines = 5
 context_size = 400
 
 
-def coerced(value, kind: type):
+def coerced(value, kind):
+    if isinstance(kind, list):
+        if not isinstance(value, list):
+            raise ValueError("not a list")
+        return [coerced(each, kind[0]) for each in value]
+    if isinstance(kind, dict):
+        if not isinstance(value, dict):
+            raise ValueError("not an object")
+        return {name: coerced(value.get(name), each) for name, each in kind.items()}
     if value is None or isinstance(value, (list, dict)):
         raise ValueError("no value")
     if kind is bool:
@@ -25,6 +37,14 @@ def coerced(value, kind: type):
     if kind is float:
         return float(value)
     return str(value)
+
+
+def shape(kind) -> str:
+    if isinstance(kind, list):
+        return "[" + shape(kind[0]) + ", ...]"
+    if isinstance(kind, dict):
+        return "{" + ", ".join(name + ": " + shape(each) for name, each in kind.items()) + "}"
+    return parameter_types[kind]
 
 
 class Assistant:
@@ -56,18 +76,41 @@ class Assistant:
                       else coerced(arguments.get(name), kind) for name, kind in action.parameters.items()}
         except (TypeError, ValueError):
             optional = ", " + self.core_text("assistant.optional")
-            expected = ", ".join(name + " (" + action.type_of(name) + (optional if name in action.optional else "")
-                                 + ")" for name in action.parameters)
+            expected = ", ".join(name + " (" + shape(kind) + (optional if name in action.optional else "")
+                                 + ")" for name, kind in action.parameters.items())
             return Outcome.refused(self.core_text("assistant.wrong_arguments", expected=expected))
         try:
             outcome = action.handler(create_context(self._services, module, self._user, is_pressed=is_confirmed),
                                      **values)
             if outcome.then is not None and (is_confirmed or not action.is_confirmed):
-                return Outcome.done(outcome.then())
+                return Outcome.done(outcome.then(), view=outcome.view)
         except Exception as error:
             print_error("Action failed in '" + module.name + "' - " + type(error).__name__ + ".", str(error))
             return Outcome.refused(self.core_text("error"))
         return outcome
+
+    def is_due(self, module: Module, action: Action) -> bool:
+        if action.when is None or not self.may_use(module):
+            return False
+        try:
+            return bool(action.when(create_context(self._services, module, self._user)))
+        except Exception as error:
+            print_error("Action failed in '" + module.name + "' - " + type(error).__name__ + ".", str(error))
+            return False
+
+    def show(self, module_name: str, view: View | Callable) -> bool:
+        if callable(view):
+            module = not_none(self._services.registry.get(module_name))
+            try:
+                view = view(create_context(self._services, module, self._user))
+            except Exception as error:
+                print_error("Showing a view failed in '" + module_name + "' - " + type(error).__name__ + ".",
+                            str(error))
+                return False
+            if view is None:
+                return False
+        return send_to(self._services, module_name, self._user.id, view,
+                       heading_for(self._services, module_name, view, self._user.language))
 
     def context(self, module_name: str) -> str:
         module = self._services.registry.get(module_name)

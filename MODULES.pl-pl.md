@@ -81,19 +81,19 @@ module = Module(
 
 ## 🧩 Deklaracje
 
-| Dekorator                                                                                 | Co robi                                                                   |
-|-------------------------------------------------------------------------------------------|---------------------------------------------------------------------------|
-| ```@module.command("nazwa", role=, description=, is_background=)```                       | rejestruje ```/nazwa``` i dodaje ją do menu komend w Telegramie           |
-| ```@module.callback("akcja", role=, is_background=)```                                    | obsługuje przycisk ```moduł:akcja:argumenty```                            |
-| ```@module.view("nazwa", parent=, title=)```                                              | buduje ekran, umieszczony pod ```parent``` w drzewie modułu               |
-| ```@module.settings(role=)```                                                             | buduje ekran ustawień modułu, widoczny w ```/settings```                  |
-| ```@module.state("nazwa", role=, is_background=)```                                       | przejmuje zwykłe wiadomości, gdy użytkownik siedzi na ekranie ```nazwa``` |
-| ```@module.match(predykat, priority=, role=, is_background=, is_personal=)```             | przejmuje wiadomości pasujące do ```predykat(text)```                     |
-| ```@module.job(interval=, name=, is_aligned=)```                                          | uruchamia się co ```interval``` sekund we własnym wątku                   |
-| ```@module.action("nazwa", parameters=, optional=, description=, role=, is_confirmed=)``` | pozwala asystentowi zrobić ```nazwa``` za użytkownika                     |
-| ```@module.context()```                                                                   | mówi asystentowi, co moduł wie o użytkowniku                              |
-| ```@module.expose("nazwa", is_writing=)```                                                | udostępnia ```nazwa``` modułom, które go wymagają albo używają            |
-| ```@module.form("nazwa", pytania, parent=, title=)```                                     | zadaje pytania po kolei i przekazuje dalej odpowiedzi                     |
+| Dekorator                                                                                                  | Co robi                                                                   |
+|------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------------|
+| ```@module.command("nazwa", role=, description=, is_background=)```                                        | rejestruje ```/nazwa``` i dodaje ją do menu komend w Telegramie           |
+| ```@module.callback("akcja", role=, is_background=)```                                                     | obsługuje przycisk ```moduł:akcja:argumenty```                            |
+| ```@module.view("nazwa", parent=, title=)```                                                               | buduje ekran, umieszczony pod ```parent``` w drzewie modułu               |
+| ```@module.settings(role=)```                                                                              | buduje ekran ustawień modułu, widoczny w ```/settings```                  |
+| ```@module.state("nazwa", role=, is_background=)```                                                        | przejmuje zwykłe wiadomości, gdy użytkownik siedzi na ekranie ```nazwa``` |
+| ```@module.match(predykat, priority=, role=, is_background=, is_personal=)```                              | przejmuje wiadomości pasujące do ```predykat(text)```                     |
+| ```@module.job(interval=, name=, is_aligned=)```                                                           | uruchamia się co ```interval``` sekund we własnym wątku                   |
+| ```@module.action("nazwa", parameters=, optional=, description=, role=, is_confirmed=, is_step=, when=)``` | pozwala asystentowi zrobić ```nazwa``` za użytkownika                     |
+| ```@module.context()```                                                                                    | mówi asystentowi, co moduł wie o użytkowniku                              |
+| ```@module.expose("nazwa", is_writing=)```                                                                 | udostępnia ```nazwa``` modułom, które go wymagają albo używają            |
+| ```@module.form("nazwa", pytania, parent=, title=)```                                                      | zadaje pytania po kolei i przekazuje dalej odpowiedzi                     |
 
 - ```role``` domyślnie wynosi ```Role.GUEST```.
 - Są trzy rangi: ```Role.BANNED```, ```Role.GUEST``` i ```Role.ADMIN```. Każdy nowy człowiek jest gościem.
@@ -266,7 +266,8 @@ def act_list(ctx: Ctx) -> Outcome:
 
 - Akcja działa z ```Ctx``` osoby, która rozmawia, jak każdy handler. Model wybiera tylko argumenty, nigdy osobę, więc
   nic, co wyśle, nie dosięgnie cudzych danych.
-- Argumenty to ```str```, ```int```, ```float``` albo ```bool``` i każdy jest wymagany, chyba że jest wymieniony w
+- Argumenty to ```str```, ```int```, ```float``` albo ```bool```, lista jednego z nich - ```[int]``` - albo lista
+  rzeczy z nazwanymi częściami - ```[{'line': int, 'text': str}]```. Każdy jest wymagany, chyba że jest wymieniony w
   ```optional=["date"]``` - wtedy ten, którego model nie poda, przychodzi jako ```None```. Rdzeń zamienia ```"3"``` na
   ```3``` i odrzuca to, co nie pasuje, zanim moduł to zobaczy.
 - Moduł sprawdza wartości tymi samymi funkcjami, których używają jego ekrany. To, co ```ctx.retry``` pokazuje na
@@ -275,10 +276,18 @@ def act_list(ctx: Ctx) -> Outcome:
 - Parametr nazywający użytkownika - ```user```, ```user_id```, ```other_user``` - zostaje odrzucony przy ładowaniu
   modułu, więc akcji nigdy nie da się wycelować w kogoś innego.
 - ```Outcome.done(result)``` to odpowiedź - krótki tekst albo lista lub słownik prostych wartości do przeczytania przez
-  model.
+  model. ```Outcome.done(result, view=View(...))``` pokazuje też osobie wiadomość modułu, z jego własnymi przyciskami,
+  pod odpowiedzią asystenta. Gdy moduł poda kilka, pokazana jest tylko ostatnia. Funkcja podana
+  zamiast widoku dostaje ```ctx``` i buduje widok dopiero, gdy odpowiedź jest gotowa. ```Outcome.ask``` też przyjmuje
+  ```view=``` i pokazuje go, gdy osoba się zgodzi.
 - ```Outcome.ask(question, then)``` mówi, co by się stało. Z ```is_confirmed=True``` osoba dostaje pytanie z przyciskami
   ✅ i ❌. ✅ uruchamia akcję jeszcze raz od początku, więc wszystko jest sprawdzane ponownie, i dopiero wtedy wywołuje
   ```then()```, którego tekst zajmuje miejsce pytania. Bez ```is_confirmed``` rdzeń wywołuje ```then()``` od razu.
+- Asystent może użyć narzędzi kilka razy, zanim musi odpowiedzieć. ```is_step=True``` jest dla akcji, która jest jednym
+  z wielu kroków dłuższej pracy, na przykład czytania dokumentu po kawałku - nie wlicza się ona do tego limitu.
+- Z ```when=``` - funkcją, która dostaje ```ctx``` - rdzeń sam uruchamia akcję przed każdą odpowiedzią, przy której ta
+  funkcja powie tak, i model zaczyna już z wynikiem. Pasuje to do rzeczy, nad którą trwa praca i której model nie
+  powinien zgadywać. Taka akcja nie może mieć wymaganych parametrów.
 - Akcja jest oferowana tylko osobom, które mogą korzystać z jej modułu, a z ```role=``` tylko tym z odpowiednią rangą.
   Moduł wyłączony albo taki, który się nie załadował, nie oferuje nic.
 - Model zna akcję jako ```moduł_akcja```, np. ```reminder_add```. To, co o niej czyta, to teksty jak wszystkie inne:
@@ -297,8 +306,13 @@ Podsumowanie jest znacznikami jak każdy inny tekst, więc wszystko, co napisał
 je na zwykły tekst i zostawia najwyżej pięć linijek. W ustawieniach asystenta osoba decyduje, w których modułach może on
 czytać i działać.
 
+Moduł, który pracuje nad czymś dłużej, wywołuje ```ctx.ask("llm", "keep", title)```. Rozmowa pozostaje wtedy otwarta przez
+dobę, a nie kwadrans, a później osoba dostaje pytanie z tym tytułem, czy do niej wrócić. Odpowiedzią jest numer rozmowy,
+a podany jako kolejny argument przywraca tę rozmowę.
+
 > Tylko moduł z ```is_assistant=True``` w manifeście dostaje ```ctx.assistant```: ```modules()```, ```actions()```,
-> ```act(module, action, arguments, is_confirmed=)``` i ```context(module)```, zawsze dla ```ctx.user```.
+> ```act(module, action, arguments, is_confirmed=)```, ```context(module)```
+> i ```show(module, view)```, zawsze dla ```ctx.user```.
 
 ## 🎒 Kontekst
 
