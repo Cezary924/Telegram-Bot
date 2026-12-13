@@ -50,7 +50,10 @@ class Site(StreamRequestHandler):
     asked: list[tuple[str, str]] = []
 
     def handle(self) -> None:
-        path = self.rfile.readline().decode().split()[1]
+        first = self.rfile.readline().decode()
+        if not first:
+            return
+        path = first.split()[1]
         head = {}
         for line in iter(self.rfile.readline, b"\r\n"):
             name, value = line.decode().strip().split(": ", 1)

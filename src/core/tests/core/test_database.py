@@ -1,4 +1,5 @@
 import threading
+from collections.abc import Iterator
 
 import pytest
 
@@ -6,10 +7,11 @@ from core.db.connection import Database
 
 
 @pytest.fixture
-def database() -> Database:
+def database() -> Iterator[Database]:
     found = Database(":memory:")
     found.execute("CREATE TABLE notes (text TEXT NOT NULL);")
-    return found
+    yield found
+    found.close()
 
 
 def notes(database: Database) -> list[str]:

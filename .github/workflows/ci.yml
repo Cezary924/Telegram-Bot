@@ -11,6 +11,12 @@ on:
 permissions:
   contents: read
 
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: 1
+  GIT_CONFIG_COUNT: 1
+  GIT_CONFIG_KEY_0: init.defaultBranch
+  GIT_CONFIG_VALUE_0: master
+
 jobs:
   tests:
     name: Tests
@@ -58,7 +64,8 @@ jobs:
 
       - name: Run the tests inside
         run: |
-          docker compose run --rm --workdir /app --env PYTHONPATH=/tmp/tools telegram-bot sh -c '
+          docker compose run --rm --workdir /app --env PYTHONPATH=/tmp/tools \
+            --env PIP_DISABLE_PIP_VERSION_CHECK telegram-bot sh -c '
             pip install --quiet --target /tmp/tools "$(grep ^pytest== requirements-dev.txt)"
             python -m pytest -p no:cacheprovider'
 
@@ -75,11 +82,11 @@ jobs:
               touch "/app/$folder/probe" && rm "/app/$folder/probe" || exit 1
             done
             for file in /probe /app/probe /app/src/probe /app/config/tokens.yaml; do
-              if touch "$file"; then exit 1; fi
+              if touch "$file" 2> /dev/null; then exit 1; fi
             done'
 
       - name: Show what it said
-        if: always()
+        if: failure()
         run: docker compose logs
 
   audit:
