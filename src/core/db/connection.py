@@ -1,6 +1,8 @@
 import os
 import sqlite3
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 
 from core import paths
@@ -15,7 +17,8 @@ class Database:
         if path != ":memory:":
             paths.make_dir(os.path.dirname(path))
         self.path = path
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._is_together = False
         self._connection = sqlite3.connect(path, check_same_thread=False)
         self._connection.row_factory = sqlite3.Row
         self._connection.execute("PRAGMA foreign_keys = ON;")
@@ -24,8 +27,25 @@ class Database:
     def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
             cursor = self._connection.execute(sql, params)
-            self._connection.commit()
+            if not self._is_together:
+                self._connection.commit()
             return cursor
+
+    @contextmanager
+    def together(self) -> Iterator[None]:
+        with self._lock:
+            if self._is_together:
+                yield
+                return
+            self._is_together = True
+            try:
+                yield
+                self._connection.commit()
+            except BaseException:
+                self._connection.rollback()
+                raise
+            finally:
+                self._is_together = False
 
     def execute_script(self, sql: str) -> None:
         with self._lock:

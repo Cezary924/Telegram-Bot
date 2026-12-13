@@ -422,6 +422,13 @@ class JobCtx:
     def language_of(self, user_id: int) -> str:
         return self._services.storage.settings.get_language(user_id)
 
+    def can_use(self, user_id: int) -> bool:
+        row = self._services.storage.users.get(user_id)
+        if row is None:
+            return False
+        user = user_from_row(row, self.language_of(user_id))
+        return user.role >= Role.GUEST and is_available(self._services, user, self.module.name)
+
     def t(self, key: str, language: str, /, **values) -> Html:
         return self._services.catalog.text(self.module.name, key, language, **values)
 

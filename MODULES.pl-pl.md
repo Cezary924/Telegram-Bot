@@ -315,6 +315,8 @@ ctx.arguments  # argumenty z danych callbacku
 ctx.state["step"] = "2"  # na użytkownika i moduł, trzymane w bazie
 ctx.nav  # gdzie jest użytkownik i co zapamiętał każdy ekran tego modułu
 ctx.db  # własne tabele tego modułu
+with ctx.db.together():  # to, co zapisane w środku, zapisuje się w całości albo wcale, więc bez czekania i krótko
+    ...
 ctx.token("service_key")  # tylko sekrety zadeklarowane w manifeście
 ctx.has_token("service_key")  # czy zadeklarowany sekret w ogóle jest ustawiony
 ctx.setting("service_url")  # zadeklarowany wpis z config.yaml, None gdy go brak
@@ -360,8 +362,8 @@ ctx.notify(user_id, view)  # pisze do innego użytkownika jako powiadomienie
 > Moduły zewnętrzne nie mają tych atrybutów w ogóle.
 
 Handler zadania w tle przyjmuje zamiast powyższego ```JobCtx```: ```db```, ```t(klucz, język)```,
-```language_of(user_id)```,
-```send(user_id, view)``` i ```log```.
+```language_of(user_id)```, ```can_use(user_id)```, ```send(user_id, view)``` i ```log```. ```can_use``` mówi, czy dana
+osoba nadal ma dostęp do modułu, a ```send``` zwraca ```False```, gdy wiadomość nie doszła.
 
 ## 🤝 Współpraca modułów
 
