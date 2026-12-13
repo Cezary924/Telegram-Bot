@@ -105,7 +105,7 @@ context:
   kinds: Zwykłe napoje użytkownika - {kinds}
 
 actions:
-  add_drink: Zapisuje wypitego drinka. Standardowe napoje mają swoją objętość i moc, przy własnym podaj obie
+  add_drink: Zapisuje wypitego drinka, co użytkownik potwierdza przyciskiem. Standardowe napoje mają swoją objętość i moc, przy własnym podaj obie
   days: Podaje, ile użytkownik pił każdego dnia w ostatnich dwóch tygodniach
 parameters:
   kind: Rodzaj napoju - beer (piwo), strong_beer (mocne piwo), cider (cydr), wine (wino), shot (wódka), whisky albo custom, chyba że kontekst podaje inne zwykłe napoje użytkownika. Zwykłe napoje mają pojemność i moc z ustawień użytkownika

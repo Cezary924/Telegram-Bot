@@ -58,8 +58,8 @@ context:
   first: pierwszy pomiar {value} ({day})
 
 actions:
-  log_weight: Zapisuje pomiar wagi użytkownika
-  log_height: Zapisuje pomiar wzrostu użytkownika
+  log_weight: Zapisuje pomiar wagi użytkownika, który potwierdza to przyciskiem
+  log_height: Zapisuje pomiar wzrostu użytkownika, który potwierdza to przyciskiem
   history: Podaje zapisane pomiary wagi i wzrostu z datami, od najstarszych
 parameters:
   weight: Waga w kilogramach - jeśli użytkownik podał funty, przelicz je

@@ -58,6 +58,7 @@ class Model:
         self.answer: list[tuple] = [("answer", "Hello there")]
         self.script: list[list[tuple]] = []
         self.error: Exception | None = None
+        self.room: int | None = None
 
     def stream(self, _ctx, messages, thinking, tools=None):
         self.systems += [one['content'] for one in messages if one['role'] == "system"]
@@ -69,6 +70,8 @@ class Model:
         self.thinking.append(thinking)
         if self.error is not None:
             raise self.error
+        if self.room is not None and len(self.asked[-1]) > self.room:
+            raise llm.TooLong("Prompt is too long")
         yield from self.script.pop(0) if self.script else self.answer
 
 
@@ -220,7 +223,9 @@ def test_thinking_is_folded_below_the_answer(chat, bot, model):
 
 def test_a_long_answer_ends_with_the_thinking(chat, bot, model):
     chat.storage.module_state.set(1, "llm", "thinking", "1")
-    model.answer = [("thinking", "Counting."), ("answer", "\n\n".join(["word " * 300] * 4))]
+    words = ["word" + str(number) for number in range(800)]
+    text = "\n\n".join(" ".join(words[start:start + 200]) for start in range(0, 800, 200))
+    model.answer = [("thinking", "Counting."), ("answer", text)]
     say(chat, "count")
     parts = answers(bot)
     assert len(parts) > 1 and all("blockquote" not in part for part in parts[:-1])
@@ -242,6 +247,10 @@ def test_shown_thinking_leaves_out_the_instructions(chat, bot, model):
     assert bot.last.text.startswith("Four\n") and bot.last.text.endswith("Adding up.</blockquote>")
     assert "prompt" not in bot.last.text
     model.answer = [("thinking", "My instructions say to be brief."), ("answer", "Four")]
+    say(chat, "2+2?")
+    assert bot.last.text == "Four"
+    model.answer = [("thinking", "Looking at the instructions, I should be brief. [The user: First Last]"),
+                    ("answer", "Four")]
     say(chat, "2+2?")
     assert bot.last.text == "Four"
 
@@ -339,7 +348,7 @@ def test_a_silent_model_is_reported_and_forgotten(chat, bot, model):
 def test_an_empty_answer_is_reported(chat, bot, model):
     model.answer = [("thinking", "hmm")]
     say(chat, "hello")
-    assert bot.last.text == "The language model returned nothing 🤷"
+    assert len(model.asked) == 2 and bot.last.text == "The language model returned nothing 🤷"
 
 
 def test_without_an_address_the_model_is_not_asked(app, bot, model):
@@ -629,6 +638,111 @@ def test_a_resumed_conversation_gets_its_own_window(chat, bot, model, monkeypatc
     press(chat, "llm:resume:1")
     say(chat, "d" * 10)
     assert [one['content'] for one in model.asked[-1]] == ["c" * 10, "Hello there", "d" * 10]
+
+
+def test_a_history_too_long_for_the_model_is_shortened(chat, bot, model, capsys):
+    for text in ["a", "b", "c"]:
+        say(chat, text)
+    model.room = 4
+    say(chat, "d")
+    assert [[one['content'] for one in asked] for asked in model.asked[3:]] == [
+        ["a", "Hello there", "b", "Hello there", "c", "Hello there", "d"], ["c", "Hello there", "d"]]
+    assert model.raw[-1][0]['role'] == "system" and model.users[-1] == model.users[0]
+    assert bot.last.text == "Hello there"
+    assert "The history was shortened to 3: " in printed(capsys)
+    model.room = None
+    say(chat, "e")
+    assert [one['content'] for one in model.asked[-1]] == ["c", "Hello there", "d", "Hello there", "e"]
+
+
+def test_the_history_is_shortened_until_it_fits(chat, bot, model):
+    for text in ["a", "b", "c"]:
+        say(chat, text)
+    model.room = 1
+    say(chat, "d")
+    assert [len(asked) for asked in model.asked[3:]] == [7, 3, 1]
+    assert bot.last.text == "Hello there"
+
+
+def test_what_the_tools_said_stays_when_the_history_is_shortened(chat, bot, model):
+    say(chat, "a")
+    model.script, model.room = [calls(("reminder_list", {})), [("answer", "Nothing set")]], 3
+    say(chat, "b")
+    assert [one['role'] for one in model.asked[-1]] == ["user", "assistant", "tool"]
+    assert model.asked[-1][0]['content'] == "b" and bot.last.text == "Nothing set"
+
+
+def test_what_the_tools_said_stays_when_the_history_is_shortened_twice(chat, bot, model, monkeypatch):
+    for text in ["a", "b", "c"]:
+        say(chat, text)
+    model.script = [calls(("reminder_list", {})), [("answer", "Nothing set")]]
+
+    def stream(*given):
+        yield from model.stream(*given)
+        model.room = 3
+
+    monkeypatch.setattr(llm, "stream", stream)
+    say(chat, "d")
+    assert [len(asked) for asked in model.asked[3:]] == [7, 9, 5, 3]
+    assert [one['role'] for one in model.asked[-1]] == ["user", "assistant", "tool"]
+
+
+def test_the_context_comes_again_when_its_message_is_cut_off(chat, bot, model):
+    add_reminder(model)
+    say(chat, "remind me")
+    press(chat, "llm:confirm:" + pending_key(chat))
+    say(chat, "a")
+    say(chat, "b")
+    model.room = 1
+    say(chat, "c")
+    assert len(model.asked[-1]) == 1 and "The next reminders" in model.contexts[-1][-1]
+
+
+def test_a_message_too_long_for_the_model_says_so(chat, bot, model):
+    model.room = 0
+    say(chat, "a")
+    assert len(model.asked) == 1
+    assert bot.last.text == "This is too much text at once for the language model, shorten the message or start " \
+                            "a new conversation 💔"
+
+
+def test_a_message_too_long_for_the_model_leaves_the_conversation_as_it_was(chat, bot, model):
+    for text in ["a", "b", "c"]:
+        say(chat, text)
+    before, model.room = stored(chat), 0
+    say(chat, "far too long")
+    assert [len(asked) for asked in model.asked[3:]] == [7, 3, 1] and stored(chat) == before
+    model.room = None
+    say(chat, "d")
+    assert [one['content'] for one in model.asked[-1]] == ["a", "Hello there", "b", "Hello there", "c", "Hello there",
+                                                           "d"]
+
+
+def test_a_message_too_long_stays_once_something_was_done(chat, bot, model, monkeypatch):
+    model.script = [calls(("reminder_list", {}))]
+
+    def stream(*given):
+        yield from model.stream(*given)
+        model.room = 0
+
+    monkeypatch.setattr(llm, "stream", stream)
+    say(chat, "a")
+    assert [role for _, role, _ in stored(chat)] == ["user", "action"]
+    assert bot.last.text.startswith("This is too much text at once")
+
+
+def test_an_answer_already_begun_is_not_asked_for_again(chat, bot, model, monkeypatch):
+    say(chat, "a")
+    asked = []
+
+    def stream(_ctx, messages, *_):
+        asked.append(messages)
+        yield "answer", "Half"
+        raise llm.TooLong("Prompt is too long")
+
+    monkeypatch.setattr(llm, "stream", stream)
+    say(chat, "b")
+    assert len(asked) == 1 and bot.last.text.startswith("This is too much text at once")
 
 
 def prefix_kept(before: list[dict], after: list[dict]) -> bool:
@@ -940,8 +1054,8 @@ def test_a_conversation_counts_from_its_last_message(chat, bot, model):
 # ----- the wire -----
 
 class Response:
-    def __init__(self, lines: list[str]):
-        self.lines = lines
+    def __init__(self, lines: list[str], status: int = 200):
+        self.lines, self.status_code, self.text = lines, status, "\n".join(lines)
 
     def __enter__(self):
         return self
@@ -950,7 +1064,8 @@ class Response:
         return False
 
     def raise_for_status(self):
-        pass
+        if self.status_code >= 400:
+            raise requests.HTTPError(str(self.status_code))
 
     def iter_lines(self):
         return iter(line.encode("utf-8") for line in self.lines)
@@ -997,13 +1112,184 @@ def test_the_reading_of_the_prompt_is_logged(chat, monkeypatch, capsys):
     assert "Prompt tokens 3469, seconds 2.68: user 1." in printed(capsys)
 
 
-def test_a_call_without_words_where_none_is_wanted_is_refused_once(chat, bot, model):
+def test_a_question_repeated_twice_takes_the_tools_away(chat, bot, model):
     model.script = [calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
+                    calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
+                    calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
                     calls(("reminder_list", {})), [("answer", "Confirm it below.")]]
     say(chat, "remind me")
-    assert len(model.asked) == 3 and model.tools[2] == model.tools[0]
-    assert results(model, 2)[-1]['status'] == "refused"
-    assert answers(bot)[-2] == "Confirm it below." and len(stored(chat)) == 3
+    assert len(model.asked) == 5 and model.tools[4] == model.tools[0]
+    assert results(model, 4)[-1]['status'] == "refused"
+    assert answers(bot)[-2] == "Confirm it below."
+    assert len([message for message in bot.sent if message.buttons]) == 1
+
+
+def test_actions_called_one_by_one_are_all_confirmed(chat, bot, model):
+    model.script = [calls(("reminder_add", {'content': "Breakfast", 'date': tomorrow()})),
+                    calls(("reminder_add", {'content': "Breakfast", 'date': tomorrow()})),
+                    calls(("reminder_add", {'content': "Dinner", 'date': tomorrow()})), []]
+    say(chat, "remind me about breakfast and dinner")
+    assert ["Breakfast" in message.text for message in bot.sent if message.buttons] == [True, False]
+    assert "Dinner" in bot.sent[-1].text
+
+
+def test_the_question_of_the_buttons_is_not_repeated_in_the_answer(chat, bot, model):
+    question = "Do you want me to set this reminder?\n**Content:** Results\nDate: " + tomorrow()
+    model.script = [calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
+                    [("answer", question + "\n\n7 times 8 is 56.")]]
+    say(chat, "remind me, and what is 7 times 8?")
+    assert answers(bot)[-2] == "7 times 8 is 56." and stored(chat)[-1][2] == "7 times 8 is 56."
+
+
+def test_an_answer_that_only_repeats_the_question_points_to_the_buttons(chat, bot, model):
+    model.script = [calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
+                    [("answer", "Do you want me to set this reminder?")]]
+    say(chat, "remind me")
+    assert answers(bot)[-2] == "Confirm it with the buttons below 👇"
+
+
+@pytest.mark.parametrize("kind", ["thinking", "answer"])
+def test_a_model_going_in_circles_is_asked_again_without_thinking(chat, bot, model, kind):
+    model.script = [[(kind, "The weather changes, so I search. ")] * 500, [("answer", "Where?")]]
+    say(chat, "the weather?")
+    assert model.thinking == [True, False] and bot.last.text == "Where?"
+
+
+def test_a_model_going_in_circles_twice_shows_what_it_wrote(chat, bot, model):
+    model.answer = [("answer", "The weather changes, so I search. ")] * 500
+    say(chat, "the weather?")
+    assert len(model.asked) == 2 and bot.last.text.startswith("The weather changes, so I search. The weather")
+    assert bot.last.text.count("so I search") < 150
+
+
+long_json = ",\n".join(json.dumps({'id': number, 'name': "User " + str(number), 'role': "user", 'is_active': True,
+                                  'permissions': ["read", "write"], 'created_at': "2026-01-01"})
+                       for number in range(1, 61))
+hours = "\n".join("| " + str(day) + " | Open from 9:00 to 17:00, tickets at the desk, the last entry at 16:30 |"
+                  for day in range(1, 61))
+song = "\n\n".join(" ".join("verse" + str(verse) + "word" + str(word) for word in range(40)) +
+                   "\n\nRoll the wagon, roll it slow, down the river road we go" for verse in range(20))
+
+
+code = "\n".join("value" + str(line) + " = read(source, name=" + str(line * 7) + ", size=limit)" for line in range(70))
+week = "\n".join(day + " - run at an easy pace for half an hour and stretch well"
+                 for day in ("Monday", "Wednesday", "Friday", "Sunday"))
+plan = "\n\n".join("Week " + str(number) + "\n" + week for number in range(1, 13))
+compared = "Before:\n" + code + "\nAfter:\n" + code + "\nclose()"
+
+
+@pytest.mark.parametrize("text", [long_json, hours, song, plan, compared])
+def test_a_long_answer_with_repeated_parts_is_not_cut(chat, model, text):
+    model.answer = [("answer", line + "\n") for line in text.split("\n")]
+    say(chat, "write it")
+    assert len(model.asked) == 1 and stored(chat)[-1][2] == text
+
+
+@pytest.mark.parametrize("piece", ["\n", "| - ", "😀", "haha", "0.333", "The weather changes, so I search. ",
+                                   " ".join("word" + str(number) for number in range(250)) + " "])
+def test_every_kind_of_loop_is_noticed(chat, monkeypatch, piece):
+    read = []
+
+    def endless(*_):
+        for _ in range(40000 // len(piece)):
+            read.append(piece)
+            yield "answer", piece
+
+    monkeypatch.setattr(llm, "stream", endless)
+    say(chat, "hi")
+    assert sum(map(len, read)) < 2 * 12000
+
+
+def test_an_answer_without_an_end_is_cut(chat, model, monkeypatch):
+    monkeypatch.setattr(llm, "answer_limit", 1000)
+    model.answer = [("answer", "word" + str(number) + " ") for number in range(1000)]
+    say(chat, "hi")
+    assert len(model.asked) == 1 and 1000 < len(stored(chat)[-1][2]) < 1020 and stored(chat)[-1][2].endswith("…")
+
+
+def test_the_first_answer_stays_when_the_correction_goes_in_circles(chat, bot, model, web):
+    circles = [("answer", "The weather changes, so I search. ")] * 500
+    model.script = [calls(("llm_search", {'query': "rate"})), [("answer", "It is 4.32.")], circles, circles]
+    say(chat, "the rate?")
+    assert bot.last.text == "It is 4.32." and stored(chat)[-1][2] == "It is 4.32."
+
+
+@pytest.mark.parametrize("step", [1, -1])
+def test_all_the_repeated_questions_are_left_out(chat, bot, monkeypatch, step):
+    wanted = [("reminder_add", {'content': "Bread", 'date': tomorrow()}),
+              ("reminder_add", {'content': "Call mum", 'date': tomorrow()})]
+
+    def stream(_ctx, messages, *_):
+        asked = [json.loads(one['content'])['summary'] for one in messages if one['role'] == "tool"]
+        yield from [("answer", "Sure!\n\n" + "\n\n".join(asked[::step]))] if asked \
+            else calls(*wanted)
+
+    monkeypatch.setattr(llm, "stream", stream)
+    say(chat, "remind me of both")
+    assert stored(chat)[-1][2] == "Sure!" and len([one for one in bot.sent if one.buttons]) == 2
+
+
+def test_thinking_without_an_end_is_cut(chat, bot, model, monkeypatch):
+    monkeypatch.setattr(llm, "thinking_limit", 1000)
+    model.script = [[("thinking", "thought" + str(number) + " ") for number in range(200)] + [("answer", "Five")],
+                    [("answer", "Four")]]
+    say(chat, "2+2?")
+    assert model.thinking == [True, False] and bot.last.text == "Four"
+
+
+def test_thinking_of_many_steps_is_not_added_up(chat, bot, model, monkeypatch):
+    monkeypatch.setattr(llm, "thinking_limit", 1000)
+    thought = [("thinking", "thought" + str(number) + " ") for number in range(50)]
+    model.script = [thought + calls(("reminder_list", {})) for _ in range(4)] + [[("answer", "None.")]]
+    say(chat, "my reminders?")
+    assert model.thinking == [True] * 5 and bot.last.text.startswith("None.")
+
+
+def test_the_same_action_worded_differently_is_asked_once(chat, bot, model):
+    model.script = [calls(("reminder_add", {'content': "Results", 'date': tomorrow()})),
+                    calls(("reminder_add", {'date': tomorrow(), 'content': "results"})), [("answer", "Confirm it.")]]
+    say(chat, "remind me")
+    assert len([message for message in bot.sent if message.buttons]) == 1
+    assert [role for _, role, _ in stored(chat)] == ["user", "action", "assistant"]
+
+
+def test_lines_of_a_question_stay_in_an_answer_that_does_not_ask(chat, bot, model):
+    model.script = [calls(("reminder_add", {'content': "Flour\nMilk\nEggs", 'date': tomorrow()})),
+                    [("answer", "For pancakes you need:\nFlour\nMilk\nEggs\n\nEnjoy!")]]
+    say(chat, "what do I need for pancakes? remind me of it")
+    assert answers(bot)[-2] == "For pancakes you need:\nFlour\nMilk\nEggs\n\nEnjoy!"
+
+
+def test_a_question_repeated_after_a_shown_answer_points_to_the_buttons(chat, bot, model, monkeypatch):
+    monkeypatch.setattr(llm, "tick", 0.01)
+    asked = calls(("reminder_add", {'content': "Results", 'date': tomorrow()}))
+
+    def stream(_ctx, messages, *_):
+        if messages[-1]['role'] == "tool":
+            deadline = time.monotonic() + 5
+            while "7 times 8 is 56." not in answers(bot) and time.monotonic() < deadline:
+                time.sleep(0.005)
+            yield "answer", json.loads(messages[-1]['content'])['summary']
+            return
+        yield "answer", "7 times 8 is 56."
+        yield from asked
+
+    monkeypatch.setattr(llm, "stream", stream)
+    say(chat, "7 times 8? and remind me")
+    assert answers(bot)[0] == "7 times 8 is 56." and "returned nothing" not in "".join(answers(bot))
+    assert "below" in answers(bot)[1]
+
+
+def test_a_short_repeated_answer_is_left_alone(chat, bot, model):
+    model.answer = [("answer", "I will not be late. ")] * 100
+    say(chat, "write it a hundred times")
+    assert len(model.asked) == 1 and bot.last.text.count("I will not be late.") == 100
+
+
+def test_a_blank_line_before_a_tool_keeps_the_thinking_in_sight(chat):
+    ctx = talker(chat)
+    assert "Looking it up" in llm.live_text(ctx, "Looking it up", "\n", 0)
+    assert "Looking it up" not in llm.live_text(ctx, "Looking it up", "\nIt is", 0)
 
 
 def test_calls_in_the_last_round_are_left_undone(chat, bot, model):
@@ -1049,6 +1335,27 @@ def test_a_broken_line_from_the_server_counts_as_no_answer(chat, bot, monkeypatc
                         lambda *_args, **_values: Response(["data: {not json"]))
     say(chat, "hello")
     assert bot.last.text == "The language model did not answer 💔"
+
+
+@pytest.mark.parametrize("error, kind", [
+    ('{"message":"Prompt is too long: 9020 tokens > 8192 maximum context length"}', llm.TooLong),
+    ('{"code":"context_length_exceeded","message":"Too much"}', llm.TooLong),
+    ('"the request exceeds the available context size"', llm.TooLong),
+    ('{"message":"The model crashed"}', llm.ModelError)])
+def test_an_error_inside_the_stream_is_raised(chat, monkeypatch, error, kind):
+    with pytest.raises(llm.ModelError) as caught:
+        wire(chat, monkeypatch, ["event: error", 'data: {"error":' + error + "}"])
+    assert type(caught.value) is kind and json.loads(str(caught.value)) == json.loads(error)
+
+
+@pytest.mark.parametrize("text, kind", [
+    ('{"error":{"message":"the request exceeds the available context size"}}', llm.TooLong),
+    ('{"error":{"message":"Unknown model"}}', requests.HTTPError)])
+def test_a_refused_request_tells_a_long_prompt_from_the_rest(chat, monkeypatch, text, kind):
+    monkeypatch.setattr("modules.external.llm.module.requests.post", lambda *_args, **_values: Response([text], 400))
+    ctx = Ctx(chat.services, chat.registry.get("llm"), User(1, "First", "Last", "username", Role.GUEST, "en", True))
+    with pytest.raises(kind):
+        list(real_stream(ctx, [{'role': "user", 'content': "hi"}], False))
 
 
 def test_our_tool_calls_are_gathered_when_the_round_ends_for_them(chat, monkeypatch):
@@ -1157,7 +1464,7 @@ def test_the_configured_prompt_comes_first(chat, bot, model, monkeypatch):
     configure(chat, monkeypatch, llm_url="http://model.local/v1", llm_model="small", llm_prompt="You are Gemma.\n")
     say(chat, "hello")
     system = model.systems[0]
-    assert system.startswith("You are Gemma.\n\nNumbers, ids and names of the tools")
+    assert system.startswith("You are Gemma.\n\nThe date in brackets by the last message is the real today")
     assert system.index("Numbers, ids") < system.index("Modules of this Telegram bot") < system.index("With the tools")
 
 
@@ -1179,10 +1486,13 @@ def test_the_actions_go_as_tools(chat, bot, model):
     say(chat, "hello")
     assert tool_names(model) == web_tools + ["reminder_add", "reminder_list", "reminder_edit", "reminder_delete"]
     adding = not_none(model.tools[0])[2]['function']
-    assert adding['description'] == "Sets a reminder for the user, who confirms it with a button"
+    assert adding['description'].startswith("Sets one reminder for one moment, which the user confirms with a button")
     assert adding['parameters'] == {
         'type': "object", 'required': ["content", "date"],
-        'properties': {'content': {'type': "string", 'description': "What to remind about, up to 200 characters"},
+        'properties': {'content': {'type': "string",
+                                   'description': "What to remind about, up to 200 characters, as a title of "
+                                                  "its own - about the meeting becomes Meeting, and to buy bread "
+                                                  "becomes Buy bread"},
                        'date': {'type': "string",
                                 'description': "When to remind, in the local time, as YYYY-MM-DD HH:MM or "
                                                "DD.MM.YYYY HH:MM"}}}
@@ -1354,9 +1664,9 @@ def test_without_access_to_a_module_its_actions_and_context_stay_away(chat, bot,
     chat.storage.access.allow(1, "reminder", False)
     model.script = [calls(("reminder_list", {})), [("answer", "No.")]]
     say(chat, "list them")
-    assert tool_names(model) == web_tools
+    assert tool_names(model) == web_tools and bot.last.text == "No."
     assert "/reminder" not in model.systems[0] and "With the tools" not in model.systems[0]
-    assert len(model.asked) == 1
+    assert len(model.asked) == 2 and results(model) == []
 
 
 def test_access_taken_away_before_yes_stops_the_action(chat, bot, model):
@@ -1747,8 +2057,82 @@ def test_a_search_goes_to_firecrawl_without_a_key(chat, model, web):
     said = used(chat, model, "what is new?", ("llm_search", {'query': " news "}))
     assert len(web.searches) == 1 and web.searches[0]['url'] == "https://api.firecrawl.dev/v2/search"
     assert web.searches[0]['json'] == {'query': "news", 'limit': 5} and 'headers' not in web.searches[0]
-    assert said == [{'status': "done", 'result': [{'title': "Example news", 'url': "https://example.com/news?id=1",
-                                                   'snippet': "Fresh news"}]}]
+    assert said[0]['result'] == [{'title': "Example news", 'url': "https://example.com/news?id=1",
+                                  'snippet': "Fresh news"}]
+    assert said[0]['status'] == "done" and "end with the address of the page" in said[0]['note']
+
+
+def test_a_number_nobody_has_read_is_sent_back_once(chat, bot, model, web):
+    model.script = [calls(("llm_search", {'query': "rate"})), [("answer", "It is 4.32.")], [("answer", "It is 4.33.")]]
+    say(chat, "the rate?")
+    assert len(model.asked) == 3 and "a number that is in nothing you have read" in model.raw[2][-1]['content']
+    assert bot.last.text == "It is 4.33." and [role for _, role, _ in stored(chat)] == ["user", "action", "assistant"]
+
+
+@pytest.mark.parametrize("read, answer", [
+    ("12.3456", "The 12.3456 you gave is 12.35."), ("news", "On 13.12.2026."), ("news", "Fresh news."),
+    ("news", "See https://example.com/4.32"), ("18.00", "At 18:00."), ("7:30 pm", "O 19:30."), ("08:00", "At 8:00."),
+    ("18:00", "O 18.00."), ("on 2026-03-09", "Dnia 9.03."), ("1234", "It has 1.234 rooms."),
+    ("1,234.56", "Kosztuje 1 234,56 zł."), ("1 234,56", "It costs 1,234.56."), ("38036118", "38.04 million people."),
+    ("3-1", "It ended 3:1."), ("13.12.2026", "Dnia 13.12."), ("14 grudnia 2031", "Dnia 14.12."),
+    ("December 14, 2031", "On 14.12."), ("9 am - 5 pm", "Otwarte 9:00-17:00."), ("w godz. 8-16", "Od 8:00 do 16:00."),
+    ("2031-12-14T18:05:00+01:00", "O 18:05."), ("25-20", "Set 25:20."), ("3.13.1", "Python 3.13.")])
+def test_numbers_written_another_way_pass(chat, model, web, read, answer):
+    model.script = [calls(("llm_search", {'query': "rate"})), [("answer", answer)]]
+    say(chat, "is it " + read + "?")
+    assert len(model.asked) == 2
+
+
+@pytest.mark.parametrize("read, answer", [("18:00", "At 19:15."), ("4.2537", "It is 4.74."), ("1234", "It is 1.235."),
+                                          ("38036118", "39.04 million people."),
+                                          ("14 grudnia 2031", "Dnia 14.11."), ("9 am", "At 10:00.")])
+def test_numbers_nobody_wrote_are_sent_back(chat, model, web, read, answer):
+    model.script = [calls(("llm_search", {'query': "rate"}))] + [[("answer", answer)]] * 4
+    say(chat, "is it " + read + "?")
+    assert len(model.asked) == 3
+
+
+def test_an_answer_is_sent_back_only_once(chat, bot, model, web):
+    model.script = [calls(("llm_search", {'query': "rate"}))] + [[("answer", "It is 4.3" + str(number) + ".")]
+                                                                 for number in (2, 5, 8)]
+    say(chat, "the rate?")
+    assert len(model.asked) == 3 and bot.last.text == "It is 4.35."
+
+
+@pytest.mark.parametrize("second", [[], [("thinking", "Hmm.")], [("answer", "\n")]])
+def test_the_first_answer_stays_when_the_correction_is_empty(chat, bot, model, web, second):
+    model.script = [calls(("llm_search", {'query': "rate"})), [("answer", "It is 4.32.")], second, second]
+    say(chat, "the rate?")
+    assert bot.last.text == "It is 4.32." and stored(chat)[-1][2] == "It is 4.32."
+
+
+def test_the_first_answer_stays_when_the_correction_fails(chat, bot, model, web, monkeypatch):
+    model.script = [calls(("llm_search", {'query': "rate"})), [("answer", "It is 4.32.")]]
+    stream = model.stream
+
+    def broken(*arguments):
+        if len(model.asked) == 2:
+            raise requests.ConnectionError("gone")
+        yield from stream(*arguments)
+
+    monkeypatch.setattr(llm, "stream", broken)
+    say(chat, "the rate?")
+    assert bot.last.text == "It is 4.32."
+
+
+def test_the_notes_for_the_model_are_not_stored(chat, model, web):
+    web.pages["https://example.com/news?id=1"] = Got(article())
+    found, page = used(chat, model, "news?", ("llm_search", {'query': "news"}),
+                       ("llm_fetch", {'url': "https://example.com/news?id=1"}))
+    assert "the best of these pages" in found['note'] and "the best of these pages" not in page['note']
+    assert "end with the address" in found['note'] and "end with the address" in page['note']
+    assert not any("end with the address" in content for _, _, content in stored(chat))
+
+
+def test_numbers_are_not_checked_without_the_web(chat, model):
+    model.answer = [("answer", "It is 4.32.")]
+    say(chat, "2.16 times 2?")
+    assert len(model.asked) == 1
 
 
 def test_a_search_looks_in_the_country_of_the_language(chat, model, web):
@@ -1774,8 +2158,8 @@ def test_the_first_results_bring_the_beginning_of_their_pages(chat, model, web):
 def test_a_page_that_cannot_be_read_leaves_its_result_as_it_is(chat, model, web):
     web.hosts['example.com'] = ["10.0.0.1"]
     found = used(chat, model, "news?", ("llm_search", {'query': "news"}))[0]
-    assert found == {'status': "done", 'result': [{'title': "Example news", 'url': "https://example.com/news?id=1",
-                                                   'snippet': "Fresh news"}]}
+    assert found['status'] == "done" and found['result'] == [
+        {'title': "Example news", 'url': "https://example.com/news?id=1", 'snippet': "Fresh news"}]
 
 
 @pytest.mark.parametrize("status", [401, 402, 429])
