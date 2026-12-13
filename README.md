@@ -24,9 +24,11 @@ pip install -r requirements.txt
    github_repo: your_github_repo_name
    github_username: your_github_username
    telegram_username: your_telegram_username
+   telegram_id: your_telegram_id
    ```
    > Write the username without the ```@```. The person it belongs to becomes the first Administrator of the Bot, as
-   > long as there is no Administrator yet.
+   > long as there is no Administrator yet. The ```telegram_id``` is optional and safer: with it the name no longer
+   > decides, because a name can be taken over by somebody else.
     - the ```tokens.yaml``` file in the *config* folder and write the following code to it:
    ```
    telegram: your_telegram_token
@@ -47,7 +49,21 @@ python src/bot.py
 > You can also add the ```beta``` argument at the end of the command shown above to use the secondary Telegram
 > token.
 
+> With Docker use ```docker compose up -d --build``` instead. The container runs as the user 1000, so on Linux give it
+> its folders first: ```sudo chown -R 1000:1000 config db log tmp backup```.
+
 2. Enjoy!
+
+## 💾 Backups
+
+Every Sunday at 4 in the morning the Bot packs its database, ```config.yaml``` and ```modules.yaml``` into a zip in the
+*backup* folder. It keeps all of the last month and the last one of each of the eleven months before. The Administrator
+can make one at any time in ```/admin```.
+> The ```tokens.yaml``` file is never included, so keep the tokens somewhere else as well. Data somebody has deleted
+> stays in the backups made before, until they are removed.
+
+To restore a backup, stop the Bot, unpack the zip and put ```bot.db``` in the *db* folder and the config files in the
+*config* folder.
 
 ## 🧩 Modules
 
@@ -71,6 +87,7 @@ Every feature is a module - a directory the Bot loads on start. Feature modules 
 - Assistant on a local language model 🤖 (```/llm```)
 - Reminders 🔔 (```/reminder```)
 - Counters 🔢 (```/counter```)
+- Sale seeker 🏷️ (```/saleseeker```)
 - Body tracker ⚖️ (```/bodytracker```)
 - BMI 🩺 (```/bmi```)
 - Calorie calculator 🔥 (```/calories```)

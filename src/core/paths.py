@@ -7,6 +7,7 @@ root_dir: str = os.path.dirname(src_dir)
 config_dir: str = os.path.join(root_dir, "config")
 db_dir: str = os.path.join(root_dir, "db")
 log_dir: str = os.path.join(root_dir, "log")
+backup_dir: str = os.path.join(root_dir, "backup")
 temp_dir: str = os.path.join(root_dir, "tmp")
 
 modules_dir: str = os.path.join(src_dir, "modules")
@@ -24,6 +25,10 @@ def db_file(name: str) -> str:
 
 def log_file(name: str) -> str:
     return os.path.join(log_dir, name)
+
+
+def backup_file(name: str) -> str:
+    return os.path.join(backup_dir, name)
 
 
 def make_dir(path: str) -> str:

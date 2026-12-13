@@ -4,9 +4,11 @@
 .env
 /db/*.db
 /log/*.log
+/backup/*.zip*
 .coverage
 .pytest_cache/
-/tmp/
+/tmp/*
+!/tmp/.gitkeep
 /src/**/__pycache__/
 *.mp4
 *.mp3

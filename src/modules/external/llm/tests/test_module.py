@@ -12,6 +12,7 @@ import requests
 
 from core.api import Ctx, JobCtx, Module, Outcome, Role, User
 from core.testing import make_callback, make_message, not_none, printed
+from core.web import proxies
 from modules.external.llm import module as llm
 
 real_stream = llm.stream
@@ -20,7 +21,7 @@ stamp = re.compile(r"^\[(?:Now it is|Teraz jest): [^\n\]]*]\n")
 about = re.compile(r"^\[(?:What the modules know about the user|Co moduły wiedzą o użytkowniku):\n(.*?)]\n\n",
                    re.DOTALL)
 other_modules = ("bmi", "bodytracker", "breathalyser", "calculator", "calories", "counter", "drinktracker",
-                 "foodtracker")
+                 "foodtracker", "saleseeker")
 
 
 def unstamped(message: dict, clocks: list[str], contexts: list[str], users: list[str]) -> dict:
@@ -520,6 +521,17 @@ def test_an_album_is_one_message(chat, bot, model, monkeypatch):
     chat.router.wait_for_tasks()
     both = [{'type': "text", 'text': "[Photo]\nboth?\n[Photo]"}, picture(b"jpeg1"), picture(b"jpeg2")]
     assert model.asked[0][-1]['content'] == both
+    assert len(answers(bot)) == 1
+
+
+def test_the_biggest_album_fits_in_the_limit_of_tasks(chat, bot, model, monkeypatch):
+    monkeypatch.setattr(llm, "album_wait", 0.5)
+    for number in range(10):
+        bot.downloads["photo" + str(number)] = b"jpeg"
+        chat.router.handle_message(make_message("", message_id=100 + number,
+                                                media=photo("photo" + str(number)) | {'media_group_id': "g1"}))
+    chat.router.wait_for_tasks()
+    assert model.asked[0][-1]['content'][1:] == [picture(b"jpeg")] * 10
     assert len(answers(bot)) == 1
 
 
@@ -1097,7 +1109,7 @@ def test_the_reading_of_the_prompt_is_logged(chat, monkeypatch, capsys):
     wire(chat, monkeypatch, ['data: {"choices":[{"delta":{"content":"Hi"}}]}',
                              'data: {"choices":[],"usage":{"prompt_tokens":3469,"timing_prompt_processing":2678.1}}',
                              "data: [DONE]"])
-    assert "Prompt tokens 3469, seconds 2.68: First (1)." in printed(capsys)
+    assert "Prompt tokens 3469, seconds 2.68: user 1." in printed(capsys)
 
 
 def test_a_question_repeated_twice_takes_the_tools_away(chat, bot, model):
@@ -1938,10 +1950,9 @@ class Page:
 
 class Got:
     def __init__(self, body: bytes = b"", kind: str = "text/html; charset=utf-8", status: int = 200,
-                 location: str = "", peer: str = public):
+                 location: str = ""):
         self.status_code, self.body, self.is_redirect = status, body, bool(location)
         self.headers = {'content-type': kind} | ({'location': location} if location else {})
-        self.raw = SimpleNamespace(connection=SimpleNamespace(sock=SimpleNamespace(getpeername=lambda: (peer, 443))))
 
     def __enter__(self):
         return self
@@ -1980,6 +1991,7 @@ class Web:
 
         class Session:
             trust_env = True
+            proxies: dict[str, str] = {}
 
             def __enter__(self):
                 web.sessions.append(self)
@@ -2010,7 +2022,7 @@ def article(text: str = "The main story. " * 20) -> bytes:
 @pytest.fixture
 def web(monkeypatch) -> Web:
     fake = Web()
-    monkeypatch.setattr(llm.socket, "getaddrinfo", fake.resolve)
+    monkeypatch.setattr("core.web.socket.getaddrinfo", fake.resolve)
     monkeypatch.setattr("modules.external.llm.module.requests.Session", fake.session)
     monkeypatch.setattr("modules.external.llm.module.requests.post", fake.post)
     return fake
@@ -2020,15 +2032,6 @@ def used(chat, model, text: str, *rounds: tuple[str, dict]) -> list[dict]:
     model.script = [calls(one) for one in rounds] + [[("answer", "Done")]]
     say(chat, text)
     return [results(model, number)[-1] for number in range(1, len(rounds) + 1)]
-
-
-@pytest.mark.parametrize("address, is_open", [
-    ("127.0.0.1", False), ("10.1.2.3", False), ("172.16.0.1", False), ("192.168.0.2", False),
-    ("169.254.169.254", False), ("100.64.0.1", False), ("0.0.0.0", False), ("224.0.0.1", False), ("::1", False),
-    ("fe80::1%en0", False), ("fd00::1", False), ("::ffff:127.0.0.1", False), ("::ffff:192.168.0.2", False),
-    ("not an address", False), ("", False), (public, True), ("2606:4700::1111", True)])
-def test_only_public_addresses_count_as_public(address, is_open):
-    assert llm.is_public(address) is is_open
 
 
 def test_the_search_results_are_read_from_the_answer():
@@ -2246,10 +2249,10 @@ def test_a_redirect_to_another_public_page_is_followed(chat, model, web):
     assert "https://example.com/b" in llm.json.loads(chat.storage.module_state.get(1, "llm", "seen"))
 
 
-def test_a_connection_that_lands_in_the_local_network_is_dropped(chat, model, web):
-    web.pages["https://example.com/a"] = Got(b"router admin", peer="192.168.0.1")
-    said = used(chat, model, "read https://example.com/a", ("llm_fetch", {'url': "https://example.com/a"}))
-    assert said[0]['problem'] == "This address leads to a local network, which is never opened"
+def test_pages_are_read_through_the_gate(chat, model, web):
+    web.pages["https://example.com/a"] = Got(b"a page", kind="text/plain")
+    used(chat, model, "read https://example.com/a", ("llm_fetch", {'url': "https://example.com/a"}))
+    assert [session.proxies for session in web.sessions] == [proxies()]
 
 
 @pytest.mark.parametrize("page, problem", [
@@ -2267,15 +2270,6 @@ def test_a_page_that_does_not_answer_is_refused(chat, model, web):
     web.hosts['gone.example'] = []
     said = used(chat, model, "read https://gone.example/", ("llm_fetch", {'url': "https://gone.example/"}))
     assert said[0]['problem'] == "The page or the search engine did not answer"
-
-
-# noinspection HttpUrlsUsage
-@pytest.mark.parametrize("url", ["ftp://example.com/file", "https://user:secret@example.com/", "https:///nothing",
-                                 "http://example.com:99999/"])
-def test_only_plain_web_addresses_are_opened(url):
-    with pytest.raises(llm.Blocked) as caught:
-        llm.checked(url)
-    assert caught.value.key == "address"
 
 
 def test_a_long_page_comes_in_parts(chat, model, web):

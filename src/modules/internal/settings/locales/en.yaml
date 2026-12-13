@@ -49,5 +49,5 @@ ask:
 wrong_born: Write your date of birth, for example 1990-10-30, or an age between {low} and {high}
 
 deletedata: Data Deletion
-deletedata_question: Are you sure you want to delete all your data collected by the Bot? You will lose the granted permissions. The features offered by the Bot will require re-configuration. This operation cannot be undone.
+deletedata_question: Are you sure you want to delete all your data collected by the Bot? You will lose the granted permissions. The features offered by the Bot will require re-configuration. Backups made earlier may hold the data for up to a year. This operation cannot be undone.
 deletedata_done: Your data has been deleted

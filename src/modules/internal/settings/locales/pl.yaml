@@ -49,5 +49,5 @@ ask:
 wrong_born: Napisz datę urodzenia, na przykład 30.10.1990, albo wiek od {low} do {high} lat
 
 deletedata: Usuwanie danych
-deletedata_question: Czy na pewno chcesz usunąć wszystkie dane zgromadzone o Tobie przez Bota? Utracisz przyznane uprawnienia. Funkcje oferowane przez Bota będą wymagały ponownej konfiguracji. Operacji tej nie będzie można cofnąć.
+deletedata_question: Czy na pewno chcesz usunąć wszystkie dane zgromadzone o Tobie przez Bota? Utracisz przyznane uprawnienia. Funkcje oferowane przez Bota będą wymagały ponownej konfiguracji. Wcześniejsze kopie zapasowe mogą zawierać te dane jeszcze do roku. Operacji tej nie będzie można cofnąć.
 deletedata_done: Usunięto zgromadzone dane

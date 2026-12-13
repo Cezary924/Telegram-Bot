@@ -1,5 +1,6 @@
 import re
 import sqlite3
+from contextlib import AbstractContextManager
 
 from core.db.connection import Database
 
@@ -26,6 +27,9 @@ class ModuleDatabase:
 
     def execute(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         return self._db.execute(sql, params)
+
+    def together(self) -> AbstractContextManager[None]:
+        return self._db.together()
 
     def query_one(self, sql: str, params: tuple = ()) -> sqlite3.Row | None:
         return self._db.query_one(sql, params)

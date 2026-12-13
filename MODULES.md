@@ -316,6 +316,8 @@ ctx.arguments  # arguments from the callback data
 ctx.state["step"] = "2"  # per user and module, kept in the database
 ctx.nav  # where the user is, and what each screen of this module remembered
 ctx.db  # this module's own tables
+with ctx.db.together():  # what is written inside is saved whole or not at all, so keep it short and without waiting
+    ...
 ctx.token("service_key")  # only the secrets declared in the manifest
 ctx.has_token("service_key")  # whether a declared secret is set at all
 ctx.setting("service_url")  # a declared entry of config.yaml, None when it is missing
@@ -328,7 +330,8 @@ message_id = ctx.reply_live(text)  # a message the module can rewrite later, is_
 ctx.edit(message_id, text)  # rewrites it, False when Telegram refuses
 ctx.remove(message_id)  # deletes it, False when Telegram refuses
 ctx.remove_buttons(message_id)  # takes its buttons away and keeps the text, False when Telegram refuses
-ctx.log("Reminder set")  # "Reminder set: First (1)."
+ctx.log("Reminder set")  # "Reminder set: user 1."
+ctx.error("It failed", str(error))  # the same with a detail, its addresses cut down to the host
 ctx.retry(problem)  # the same screen again, with the problem above the question
 ctx.close_screen()  # closes the screen the user acted on, ending the flow
 ctx.send_file(path, "video")  # audio, document, photo, video or voice
@@ -340,10 +343,15 @@ with ctx.workspace() as path:  # a temporary directory, removed even after a fai
     ...
 ```
 
+> The log says what happened, never what the person wrote: no texts, names or values. Files older than 30 days are
+> removed, and deleting the data of a user deletes the entries about them. Docker keeps the last megabyte of it on its
+> own.
+
 Internal modules get more:
 
 ```python
 ctx.users, ctx.settings, ctx.registry, ctx.config  # the core repositories and the configuration
+ctx.forget(user_id)  # deletes a user with the entries about them in the log, a ban stays
 ctx.access, ctx.can_use("reminder")  # who may use which module
 ctx.version  # the Bot version, read from git on start
 ctx.languages  # every language the Bot supports, as (code, label) pairs
@@ -356,7 +364,8 @@ ctx.notify(user_id, view)  # writes to another user as a notification
 > External modules do not have these attributes at all.
 
 A background job handler takes a ```JobCtx``` instead: ```db```, ```t(key, language)```, ```language_of(user_id)```,
-```send(user_id, view)``` and ```log```.
+```can_use(user_id)```, ```send(user_id, view)``` and ```log```. ```can_use``` tells whether a person still has access
+to the module, and ```send``` returns ```False``` when the message was not delivered.
 
 ## 🤝 Working with other modules
 
@@ -466,6 +475,22 @@ wrap too; ```escape``` is for the rest of what a module glues together by hand. 
 already and is never escaped twice. Buttons and the Telegram command menu take plain text, and the core strips the
 markup from them itself.
 
+## 🌐 Web
+
+An address that came from a person, a page or the language model may lead into the local network. Such requests go
+through ```core.web```, which runs a small proxy inside the Bot. It looks the address up, refuses every one that is not
+public and connects to exactly the one it checked, also after a redirect:
+
+```python
+from core.web import Blocked, check_address, proxies, proxy_address
+
+check_address(url)  # raises Blocked with the key "address", "private" or "unreachable"
+session.proxies = proxies()  # for requests
+options['proxy'] = proxy_address()  # for anything else that takes the address of a proxy
+```
+
+> Addresses written in the code or in ```config.yaml``` do not need it.
+
 ## 📈 Charts
 
 ```core.chart``` draws charts in one style. ```canvas(title, unit, grid=)``` gives a ready canvas, and
@@ -547,7 +572,7 @@ youtube: false
 - every text is one bare line, with no quotes, line breaks, tags or Markdown,
 - callback names leave room for arguments within Telegram's 64 byte limit,
 - ```schema.sql``` creates objects carrying the module prefix only,
-- an external module imports only ```core.api```, ```core.chart``` and ```core.testing``` from the core, and from other
-  modules only those listed in ```requires``` or ```uses```,
+- an external module imports only ```core.api```, ```core.chart```, ```core.web``` and ```core.testing``` from the core, and
+  from other modules only those listed in ```requires``` or ```uses```,
 - every package the module imports outside its ```tests``` is named in its own ```requirements.txt```,
 - the module has a ```tests``` directory.
