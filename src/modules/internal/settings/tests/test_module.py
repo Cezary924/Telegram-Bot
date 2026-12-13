@@ -1,5 +1,6 @@
 from datetime import date
 
+from core import paths
 from core.api import Module, Profile, View, years_before
 from core.roles import Role
 from core.testing import make_callback, make_message
@@ -65,8 +66,9 @@ def test_the_notifications_screen_lists_every_source(app, bot):
     open_menu(app)
     press(app, "settings:notifications")
     assert bot.last.text.startswith("<b>⚙️ Settings &gt; 🛎️ Notifications:</b>")
-    assert "With sound: <i>3/3</i>" in bot.last.text
-    assert notification_buttons(bot) == ["🤖 From the Bot 🔊", "📢 Announcements 🔊", "🔔 Reminders 🔊"]
+    assert "With sound: <i>4/4</i>" in bot.last.text
+    assert notification_buttons(bot) == ["🤖 From the Bot 🔊", "📢 Announcements 🔊", "🔔 Reminders 🔊",
+                                         "🏷️ Sale seeker 🔊"]
 
 
 def test_one_source_can_go_silent_in_place(app, bot):
@@ -76,7 +78,7 @@ def test_one_source_can_go_silent_in_place(app, bot):
     press(app, "settings:notifications_toggle:reminder")
     assert bot.last.message_id == screen
     assert "🔔 Reminders 🔕" in notification_buttons(bot)
-    assert "With sound: <i>2/3</i>" in bot.last.text
+    assert "With sound: <i>3/4</i>" in bot.last.text
     assert not app.storage.notifications.is_loud(1, "reminder")
     assert app.storage.notifications.is_loud(1, "admin")
 
@@ -85,10 +87,10 @@ def test_every_source_can_go_silent_at_once(app, bot):
     open_menu(app)
     press(app, "settings:notifications")
     press(app, "settings:notifications_all:0")
-    assert "With sound: <i>0/3</i>" in bot.last.text
+    assert "With sound: <i>0/4</i>" in bot.last.text
     assert not app.storage.settings.has_notifications(1)
     press(app, "settings:notifications_all:1")
-    assert "With sound: <i>3/3</i>" in bot.last.text
+    assert "With sound: <i>4/4</i>" in bot.last.text
 
 
 def test_notifications_can_be_blocked_and_unblocked(app, bot):
@@ -149,6 +151,15 @@ def test_deleting_data_removes_everything(app, bot):
     assert not app.storage.users.exists(1)
     assert app.storage.profiles.get(1) == Profile()
     assert app.storage.navigation.current(1) is None
+
+
+def test_deleting_data_cleans_the_log(app, bot, tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "log_dir", str(tmp_path))
+    written = tmp_path / "log_2026-01-01.log"
+    written.write_text(" 2026-01-01 10:00:00 \n Message (text): user 1. \n", encoding='utf8')
+    open_menu(app)
+    press(app, "settings:deletedata_confirmed")
+    assert written.read_text(encoding='utf8') == ""
 
 
 def test_going_back_walks_up_the_menu(app, bot):

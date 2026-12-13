@@ -2,6 +2,7 @@ import pytest
 
 from core.context import JobCtx
 from core.module import Module
+from core.roles import Role
 from core.testing import FakeBot, printed
 from core.ui.view import View
 
@@ -52,6 +53,17 @@ def test_send_respects_the_notification_setting(job_ctx, services, user):
     services.storage.settings.set_notifications(user, False)
     job_ctx.send(user, "text1")
     assert services.bot.last.is_silent
+
+
+def test_access_follows_the_person(services, user):
+    module = Module(name="module1", is_guarded=True)
+    services.registry.add(module)
+    ctx = JobCtx(services, module)
+    assert not ctx.can_use(user) and not ctx.can_use(999)
+    services.storage.access.allow(user, "module1", True)
+    assert ctx.can_use(user)
+    services.storage.users.set_role(user, Role.BANNED)
+    assert not ctx.can_use(user)
 
 
 def test_log_names_the_module(job_ctx, capsys):

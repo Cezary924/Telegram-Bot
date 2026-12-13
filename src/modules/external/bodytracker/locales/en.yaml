@@ -58,8 +58,8 @@ context:
   first: first measured {value} ({day})
 
 actions:
-  log_weight: Logs a weight the user measured
-  log_height: Logs a height the user measured
+  log_weight: Logs a weight the user measured, who confirms it with a button
+  log_height: Logs a height the user measured, who confirms it with a button
   history: Gives the logged weights and heights with their dates, oldest first
 parameters:
   weight: The weight in kilograms - if the user gave pounds, convert them

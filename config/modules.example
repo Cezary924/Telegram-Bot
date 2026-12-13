@@ -3,6 +3,7 @@ crystalball: true
 topspotifyartist: true
 reminder: true
 counter: true
+saleseeker: true
 calculator: true
 llm: true
 documents: true

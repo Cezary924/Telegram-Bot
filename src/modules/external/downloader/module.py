@@ -3,7 +3,10 @@ import os
 import re
 import shutil
 import subprocess
+import threading
+import time
 from functools import cache
+from typing import Callable
 from urllib.parse import urlparse
 
 import json
@@ -15,6 +18,7 @@ from yt_dlp.networking.impersonate import ImpersonateTarget
 from yt_dlp.utils import DownloadError, ExtractorError
 
 from core.api import Button, Ctx, Module, View, labelled
+from core.web import proxy_address, schemes
 
 module = Module(name="downloader", place=10, is_guarded=True,
                 icons={'name': "📥", 'format_video': "🎬", 'format_audio': "🎵", 'format_ask': "❓",
@@ -23,19 +27,23 @@ module = Module(name="downloader", place=10, is_guarded=True,
 
 priority = 20
 mark = "📥 "
-schemes = ("http", "https")
 leftovers = (".part", ".ytdl")
 name_template = "%(title).80B.%(ext)s"
-audio_format = "bestaudio/best"
+web_only = "[url^=http]"
+audio_format = "bestaudio" + web_only + "/best" + web_only
 sound_template = "%(artist).60B - %(track).80B.%(ext)s"
 thumbnails = (".jpg", ".jpeg", ".png", ".webp")
 top_bitrate = 192
 lowest_bitrate = 32
 fallback_heights = (1080, 720, 480, 360, 240, 144)
 redirects = 5
+downloading = threading.BoundedSemaphore(2)
+longest_download = 10 * 60
+sound_source_limit = 300 * 1024 * 1024
 cookies_name = "cookies.txt"
 photo = "photo"
 photo_limit = 10 * 1024 * 1024
+page_limit = photo_limit + 1
 pictures_name = "pictures"
 tiktok_photo_pattern = re.compile(r"(tiktok\.com/@[^/?#]+/)photo/(\d+)")
 page_data_pattern = re.compile(r'<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>(.*?)</script>', re.DOTALL)
@@ -46,8 +54,17 @@ ask = "ask"
 choices = (video, audio, ask)
 format_key = "format"
 link_prefix = "link."
+media_id_pattern = re.compile(r"(\[[\w:.-]+]) \S+: ")
 browser_agent = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
                  "(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36")
+
+
+class TooBig(Exception):
+    pass
+
+
+class NoFormat(Exception):
+    pass
 
 
 def is_link(text: str) -> bool:
@@ -90,13 +107,29 @@ def clear(path: str) -> None:
             os.remove(full_path)
 
 
+def watch(limit: int) -> Callable[[dict], None]:
+    ends = time.monotonic() + longest_download
+
+    def check(state: dict) -> None:
+        if (state.get('downloaded_bytes') or 0) > limit:
+            raise TooBig
+        if time.monotonic() > ends:
+            raise DownloadError("The download takes too long")
+
+    return check
+
+
 def build_options(path: str, limit: int, kind: str = video, cookies: str = "", is_lookup: bool = False) -> dict:
+    source_limit = max(limit, sound_source_limit) if kind == audio else limit
     options: dict[str, object] = {'quiet': True, 'noprogress': True, 'no_warnings': True, 'noplaylist': True,
                                   'outtmpl': os.path.join(path, name_template),
+                                  'proxy': proxy_address(),
                                   'http_headers': {'User-Agent': browser_agent},
                                   'cookiefile': cookies or os.path.join(path, cookies_name),
                                   'ignore_no_formats_error': is_lookup,
-                                  'max_filesize': limit}
+                                  'max_filesize': source_limit,
+                                  'external_downloader_args': {'ffmpeg_o': ["-fs", str(source_limit)]},
+                                  'progress_hooks': [watch(source_limit)]}
     if kind == audio:
         options['format'] = audio_format
         options['outtmpl'] = os.path.join(path, sound_template)
@@ -113,8 +146,8 @@ def build_options(path: str, limit: int, kind: str = video, cookies: str = "", i
 
 
 def video_format(height: int | None = None) -> str:
-    cap = "[height<=" + str(height) + "]" if height else ""
-    return "bv*" + cap + "+ba/b" + cap if has_ffmpeg() else "b" + cap + "[ext=mp4]/b" + cap
+    cap = web_only + ("[height<=" + str(height) + "]" if height else "")
+    return "bv*" + cap + "+ba" + web_only + "/b" + cap if has_ffmpeg() else "b" + cap + "[ext=mp4]/b" + cap
 
 
 def heights(info: dict) -> list[int]:
@@ -165,21 +198,29 @@ def resolve(options: dict, info: dict, wanted: str) -> dict | None:
 
 
 # noinspection PyTypeChecker
-def fetch(options: dict, info: dict) -> None:
-    with YoutubeDL(options) as tool:
-        tool.process_ie_result(copy.deepcopy(info), download=True)
+def fetch(options: dict, info: dict) -> bool:
+    finished: list[str] = []
+    with YoutubeDL({**options, 'post_hooks': [finished.append]}) as tool:
+        try:
+            tool.process_ie_result(copy.deepcopy(info), download=True)
+        except TooBig:
+            return False
+    return bool(finished)
 
 
 def video_formats(options: dict, info: dict, limit: int) -> list[str]:
-    fitting = []
+    fitting, is_offered = [], False
     for height in [None] + heights(info):
         wanted = video_format(height)
         selected = resolve(options, info, wanted)
         if selected is None:
             continue
+        is_offered = True
         size = estimated_size(selected)
         if size is None or size <= limit:
             fitting.append(wanted)
+    if not is_offered:
+        raise NoFormat("The page offers no film that can be taken")
     return fitting
 
 
@@ -216,9 +257,9 @@ def best_picture(entry: dict) -> str | None:
 # noinspection PyTypeChecker
 def fetch_page(tool: YoutubeDL, url: str) -> bytes:
     try:
-        return tool.urlopen(Request(url, extensions={'impersonate': ImpersonateTarget("chrome")})).read()
+        return tool.urlopen(Request(url, extensions={'impersonate': ImpersonateTarget("chrome")})).read(page_limit)
     except RequestError:
-        return tool.urlopen(url).read()
+        return tool.urlopen(url).read(page_limit)
 
 
 def tiktok_pictures(tool: YoutubeDL, info: dict) -> list[str]:
@@ -273,15 +314,15 @@ def save_pictures(tool: YoutubeDL, urls: list[str], path: str) -> list[str]:
 
 
 def download_one(entry: dict, path: str, limit: int, kind: str, cookies: str) -> str | None:
+    if entry.get('is_live') or entry.get('live_status') == "is_live":
+        raise DownloadError("A live stream has no end")
     options = build_options(path, limit, kind, cookies)
     if kind == audio:
         entry['artist'], entry['track'] = tags(entry)
         options['postprocessors'][0]['preferredquality'] = str(bitrate(entry.get('duration'), limit))
-        fetch(options, entry)
-        return downloaded_file(path, limit)
+        return downloaded_file(path, limit) if fetch(options, entry) else None
     for wanted in video_formats(options, entry, limit):
-        fetch({**options, 'format': wanted}, entry)
-        found = downloaded_file(path, limit)
+        found = downloaded_file(path, limit) if fetch({**options, 'format': wanted}, entry) else None
         if found is not None:
             return found
         clear(path)
@@ -296,12 +337,19 @@ def download(url: str, path: str, limit: int, kind: str = video) -> list[tuple[s
         entries = entries_of(info)
         pictures = save_pictures(tool, picture_urls(tool, info, entries), path)
     pieces: list[tuple[str, str]] = [(picture, photo) for picture in pictures]
+    missing: NoFormat | None = None
     for number, entry in enumerate([entry for entry in entries if is_video(entry)]):
         folder = os.path.join(path, str(number))
         os.makedirs(folder, exist_ok=True)
-        found = download_one(entry, folder, limit, kind, cookies)
+        try:
+            found = download_one(entry, folder, limit, kind, cookies)
+        except NoFormat as error:
+            missing = error
+            continue
         if found is not None:
             pieces.append((found, kind))
+    if missing is not None and not pieces:
+        raise missing
     return pieces
 
 
@@ -325,13 +373,22 @@ def chosen(ctx: Ctx) -> str:
     return wanted if wanted in choices else video
 
 
+def reason(error: Exception) -> str:
+    cause = error if isinstance(error, ExtractorError) else error.__context__
+    if isinstance(cause, ExtractorError):
+        return "[%s] %s" % (cause.ie, cause.orig_msg)
+    return media_id_pattern.sub(r"\1 ", str(error))
+
+
 def deliver(ctx: Ctx, url: str, kind: str) -> View | None:
     ctx.reply(View(text=ctx.t("working")))
     with ctx.workspace() as path:
         try:
-            pieces = download(url, path, ctx.file_limit, kind)
+            with downloading:
+                pieces = download(url, path, ctx.file_limit, kind)
         except Exception as error:
-            ctx.error("Could not download - " + type(error).__name__ + hint(), str(error))
+            ctx.error("Could not download - " + type(error).__name__ + hint(),
+                      reason(error))
             return View(text=ctx.t("failed"))
         if not pieces:
             return View(text=ctx.t("too_big"))
@@ -356,7 +413,9 @@ def take_link(ctx: Ctx) -> View | None:
     if chosen(ctx) != ask:
         return deliver(ctx, url, chosen(ctx))
     with ctx.workspace() as path:
-        if has_only_pictures(path, url):
+        with downloading:
+            is_pictures = has_only_pictures(path, url)
+        if is_pictures:
             return deliver(ctx, url, video)
     asked = str(ctx.message.message_id) if ctx.message is not None else "0"
     ctx.state.set(link_prefix + asked, url)

@@ -72,6 +72,15 @@ def test_delete_removes_the_user(storage, user):
     assert not storage.users.exists(user)
 
 
+def test_deleting_a_banned_user_keeps_only_the_ban(storage, user):
+    storage.users.set_consent(user, True)
+    storage.users.set_role(user, Role.BANNED)
+    storage.users.delete(user)
+    left = storage.users.get(user)
+    assert left is not None and (left['first_name'], left['last_name'], left['username']) == ("", "", "")
+    assert storage.users.get_role(user) == Role.BANNED and not storage.users.has_consent(user)
+
+
 def test_delete_cascades_to_every_user_table(storage, user):
     storage.settings.set_language(user, "pl")
     storage.navigation.set_current(user, "module1", "view1", None, 500)

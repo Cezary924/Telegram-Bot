@@ -42,11 +42,11 @@ missing: Nie ma takiego przypomnienia - mogło zostać usunięte albo numer jest
 unchanged: Nie ma czego zmienić - podaj nową treść, nową datę albo obie
 upcoming: Najbliższe przypomnienia
 actions:
-  add: Ustawia użytkownikowi przypomnienie, które ten potwierdza przyciskiem
+  add: Ustawia użytkownikowi jedno przypomnienie na jedną chwilę, które ten potwierdza przyciskiem. Powtarzających się (codziennie, co tydzień) nie ma - wtedy powiedz to wprost i zaproponuj jedno. Gdy użytkownik nie podał, kiedy przypomnieć, najpierw go zapytaj
   list: Wypisuje przypomnienia użytkownika, najpierw oczekujące od najbliższego, potem wysłane
   edit: Zmienia treść, datę albo obie w przypomnieniu użytkownika, który potwierdza to przyciskiem
   delete: Usuwa przypomnienie użytkownika, który potwierdza to przyciskiem
 parameters:
-  content: O czym przypomnieć, do 200 znaków
+  content: O czym przypomnieć, do 200 znaków, jako samodzielny tytuł - z prośby o spotkaniu zrób Spotkanie, a z prośby żeby kupić chleb zrób Kupić chleb
   date: Kiedy przypomnieć, w czasie lokalnym, w formacie YYYY-MM-DD HH:MM albo DD.MM.YYYY HH:MM
   reminder_id: Numer przypomnienia z listy

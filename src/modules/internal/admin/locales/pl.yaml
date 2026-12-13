@@ -26,6 +26,8 @@ users_forward_text: Prześlij mi wiadomość napisaną przez użytkownika, któr
 users_forward_missing: Ta wiadomość nie ma nadawcy - użytkownik ukrywa konto przy przesyłaniu
 
 labels:
+  last_backup: Ostatnia kopia
+  backups: Liczba kopii
   username: Nazwa
   rank: Ranga
   agreement: Zgoda
@@ -66,6 +68,12 @@ modules_done: Moduł {module} jest teraz {state}. Zrestartuj Bota, aby to zastos
 bot: Bot
 bot_log: Log
 bot_log_none: W logu nic jeszcze nie ma.
+bot_backup: Kopie zapasowe
+bot_backup_none: Nie ma jeszcze żadnej kopii
+bot_backup_text: Bot robi kopię w każdą niedzielę o 4 rano. Trzyma wszystkie z ostatniego miesiąca i po ostatniej z każdego z jedenastu wcześniejszych
+bot_backup_make: Zrób teraz
+bot_backup_done: Kopia zapasowa została zrobiona
+bot_backup_failed: Nie udało się zrobić kopii, powód jest w logu
 bot_restart: Restart
 bot_restart_text: Czy na pewno chcesz zrestartować Bota?
 bot_restart_done: Bot się restartuje...

@@ -72,7 +72,7 @@ context:
   today: Eaten and drunk today
 
 actions:
-  add_meal: Saves a meal with its calories. When the user gives no calories, estimate them and say it is an estimate
+  add_meal: Saves a meal with its calories, which the user confirms with a button. When the user gives no calories, estimate them and say it is an estimate
   days: Gives the calories from food and alcohol of the last two weeks and the daily goal
 parameters:
   kcal: How many kilocalories the meal had
