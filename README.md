@@ -38,6 +38,10 @@ pip install -r requirements.txt
 4. Install [ffmpeg](https://ffmpeg.org/download.html). Services that hand out video and sound as separate files -
    YouTube among them - cannot be downloaded without it, and neither can anything sent as mp3.
 
+5. On Linux, install the DejaVu, Liberation, Carlito and Caladea fonts as well. The preview of Word documents draws
+   Times New Roman, Arial, Calibri and Cambria with the last three and everything else with DejaVu, without which it
+   may not work at all. The Docker image already has both ffmpeg and the fonts.
+
 ## 🚀 Starting
 
 1. To start the Bot, execute this command in the main directory:
@@ -85,6 +89,7 @@ Every feature is a module - a directory the Bot loads on start. Feature modules 
 
 - Downloader of videos, music and pictures 📥 (```/downloader```)
 - Assistant on a local language model 🤖 (```/llm```)
+- Editing Word documents with the assistant 📝 (```/documents```)
 - Reminders 🔔 (```/reminder```)
 - Counters 🔢 (```/counter```)
 - Sale seeker 🏷️ (```/saleseeker```)

@@ -2,6 +2,7 @@ FROM python:3.13-slim
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends git ffmpeg \
+        fonts-dejavu-core fonts-liberation fonts-crosextra-carlito fonts-crosextra-caladea \
     && rm -rf /var/lib/apt/lists/* \
     && ffmpeg -version > /dev/null \
     && git config --system --add safe.directory /app

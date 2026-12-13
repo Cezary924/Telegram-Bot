@@ -5,3 +5,7 @@ beautifulsoup4==4.15.0
 pycryptodomex==3.24.2
 yt-dlp[curl-cffi]==2026.12.6
 matplotlib==3.11.2
+dxpdf==0.8.1
+lxml==6.2.1
+pillow==13.0.0
+pypdfium2==5.15.2

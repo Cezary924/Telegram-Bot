@@ -26,6 +26,11 @@ def test_language_of_a_user(job_ctx, services, user):
     assert job_ctx.language_of(user) == "pl"
 
 
+def test_state_of_a_user(job_ctx, services, user):
+    services.storage.module_state.set(user, "module1", "step", "2")
+    assert job_ctx.state_of(user).get("step") == "2"
+
+
 def test_text_in_a_given_language(job_ctx):
     assert job_ctx.t("key1", "pl") == "jeden"
     assert job_ctx.t("key1", "en") == "one"

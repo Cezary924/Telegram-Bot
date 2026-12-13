@@ -14,6 +14,7 @@ command_pattern = re.compile(r"[a-z][a-z0-9_]*")
 parameter_pattern = re.compile(r"[a-z][a-z0-9_]*")
 parameter_types: dict[type, str] = {str: "string", int: "integer", float: "number", bool: "boolean"}
 exposed_pattern = re.compile(r"[a-z][a-z0-9_]*")
+ending_pattern = re.compile(r"\.[a-z0-9]+")
 
 settings_view = "settings"
 settings_hub = "settings"
@@ -73,23 +74,57 @@ class ViewHandler:
     title: str = ""
 
 
+def schema(kind, describe: Callable[[str], str], optional: tuple[str, ...] = ()) -> dict:
+    if isinstance(kind, list):
+        return {'type': "array", 'items': schema(kind[0], describe)}
+    if isinstance(kind, dict):
+        return {'type': "object", 'properties': {name: schema(each, describe) | {'description': describe(name)}
+                                                 for name, each in kind.items()},
+                'required': [name for name in kind if name not in optional]}
+    return {'type': parameter_types[kind]}
+
+
+def is_parameter(name: str, kind) -> bool:
+    if not parameter_pattern.fullmatch(name):
+        return False
+    if isinstance(kind, list):
+        return len(kind) == 1 and is_parameter(name, kind[0])
+    if isinstance(kind, dict):
+        return bool(kind) and all(is_parameter(inner, each) for inner, each in kind.items())
+    return kind in parameter_types
+
+
+def names_in(parameters: Mapping) -> list[str]:
+    names = []
+    for name, kind in parameters.items():
+        names.append(name)
+        while isinstance(kind, list):
+            kind = kind[0]
+        if isinstance(kind, dict):
+            names.extend(names_in(kind))
+    return names
+
+
 @dataclass(frozen=True)
 class Outcome:
     status: str
     result: str | list | dict = ""
     then: Callable[[], str] | None = None
+    view: View | Callable | None = None
+    basis: str = ""
 
     @classmethod
-    def done(cls, result: str | list | dict) -> "Outcome":
-        return cls("done", result)
+    def done(cls, result: str | list | dict, view: View | Callable | None = None) -> "Outcome":
+        return cls("done", result, view=view)
 
     @classmethod
     def refused(cls, problem: str) -> "Outcome":
         return cls("refused", problem)
 
     @classmethod
-    def ask(cls, question: str, then: Callable[[], str]) -> "Outcome":
-        return cls("asking", question, then)
+    def ask(cls, question: str, then: Callable[[], str], view: View | Callable | None = None,
+            basis: str = "") -> "Outcome":
+        return cls("asking", question, then, view, basis)
 
 
 @dataclass(frozen=True)
@@ -97,24 +132,36 @@ class Action:
     name: str
     handler: Callable
     tool: str
-    parameters: dict[str, type]
+    parameters: dict
     description: str
     role: Role
     is_confirmed: bool
     optional: tuple[str, ...] = ()
+    is_step: bool = False
+    when: Callable | None = None
 
     @staticmethod
     def key(parameter: str) -> str:
         return "parameters." + parameter
 
-    def type_of(self, parameter: str) -> str:
-        return parameter_types[self.parameters[parameter]]
+    @property
+    def names(self) -> list[str]:
+        return names_in(self.parameters)
+
+    def schema(self, describe: Callable[[str], str]) -> dict:
+        return schema(self.parameters, lambda name: describe(self.key(name)), self.optional)
 
 
 @dataclass(frozen=True)
 class Exposed:
     handler: Callable
     is_writing: bool = False
+
+
+@dataclass(frozen=True)
+class Reader:
+    endings: tuple[str, ...]
+    handler: Callable
 
 
 @dataclass(frozen=True)
@@ -148,6 +195,7 @@ class Module:
     views: list[ViewHandler] = field(default_factory=list, init=False)
     jobs: list[Job] = field(default_factory=list, init=False)
     actions: list[Action] = field(default_factory=list, init=False)
+    readers: list[Reader] = field(default_factory=list, init=False)
     exposed: dict[str, Exposed] = field(default_factory=dict, init=False)
     forms: dict[str, Form] = field(default_factory=dict, init=False)
     settings_screen: SettingsScreen | None = field(default=None, init=False)
@@ -274,15 +322,17 @@ class Module:
 
         return decorator
 
-    def action(self, name: str, parameters: Mapping[str, type] | None = None, description: str | None = None,
-               role: Role = Role.GUEST, is_confirmed: bool = False, optional: list[str] | None = None) -> Callable:
+    def action(self, name: str, parameters: Mapping | None = None, description: str | None = None,
+               role: Role = Role.GUEST, is_confirmed: bool = False, optional: list[str] | None = None,
+               is_step: bool = False, when: Callable | None = None) -> Callable:
         if not action_pattern.fullmatch(name):
             raise ValueError("Action name must be lowercase letters, digits and underscores: " + name)
         if any(action.name == name for action in self.actions):
             raise ValueError("Module '" + self.name + "' declares action '" + name + "' twice")
         for parameter, kind in (parameters or {}).items():
-            if not parameter_pattern.fullmatch(parameter) or kind not in parameter_types:
+            if not is_parameter(parameter, kind):
                 raise ValueError("Action '" + name + "' in '" + self.name + "' has a wrong parameter: " + parameter)
+        for parameter in names_in(parameters or {}):
             if "user" in parameter.split("_"):
                 raise ValueError("Action '" + name + "' in '" + self.name + "' acts only for the user who asks, "
                                  "it cannot take: " + parameter)
@@ -290,9 +340,24 @@ class Module:
             if parameter not in (parameters or {}):
                 raise ValueError("Action '" + name + "' in '" + self.name + "' has no parameter: " + parameter)
 
+        if when is not None and len(optional or []) != len(parameters or {}):
+            raise ValueError("Action '" + name + "' in '" + self.name + "' runs on its own, so it cannot require "
+                             "parameters")
+
         def decorator(handler: Callable) -> Callable:
             self.actions.append(Action(name, handler, self.name + "_" + name, dict(parameters or {}),
-                                       description or "actions." + name, role, is_confirmed, tuple(optional or [])))
+                                       description or "actions." + name, role, is_confirmed, tuple(optional or []),
+                                       is_step, when))
+            return handler
+
+        return decorator
+
+    def file(self, *endings: str) -> Callable:
+        if not endings or not all(ending_pattern.fullmatch(ending) for ending in endings):
+            raise ValueError("Module '" + self.name + "' reads files of a wrong ending: " + ", ".join(endings))
+
+        def decorator(handler: Callable) -> Callable:
+            self.readers.append(Reader(endings, handler))
             return handler
 
         return decorator

@@ -37,6 +37,7 @@ assistant:
   unknown: Bot nie ma dla Ciebie takiej akcji
   wrong_arguments: Te argumenty nie pasują, akcja przyjmuje {expected}
   optional: opcjonalny
+  outdated: Od tego pytania coś się zmieniło, więc nic nie zrobiono. Poproś o to jeszcze raz
 
 bot_started: Bot został uruchomiony pomyślnie!
 bot_stopped: Bot został wyłączony!

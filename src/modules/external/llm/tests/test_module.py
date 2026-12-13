@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 import requests
 
-from core.api import Ctx, JobCtx, Module, Outcome, Role, User
+from core.api import Button, Ctx, JobCtx, Module, Outcome, Role, User, View
 from core.testing import make_callback, make_message, not_none, printed
 from core.web import proxies
 from modules.external.llm import module as llm
@@ -20,8 +20,8 @@ whose = re.compile(r"^\[(?:The user|Użytkownik): [^\n]*]\n")
 stamp = re.compile(r"^\[(?:Now it is|Teraz jest): [^\n\]]*]\n")
 about = re.compile(r"^\[(?:What the modules know about the user|Co moduły wiedzą o użytkowniku):\n(.*?)]\n\n",
                    re.DOTALL)
-other_modules = ("bmi", "bodytracker", "breathalyser", "calculator", "calories", "counter", "drinktracker",
-                 "foodtracker", "saleseeker")
+other_modules = ("bmi", "bodytracker", "breathalyser", "calculator", "calories", "counter", "documents",
+                 "drinktracker", "foodtracker", "saleseeker")
 
 
 def unstamped(message: dict, clocks: list[str], contexts: list[str], users: list[str]) -> dict:
@@ -606,6 +606,46 @@ def test_a_choice_is_used_only_once(chat, bot, model):
     assert len(model.asked) == 2
 
 
+def keep(app, title: str, conversation: int | None = None) -> int:
+    partner = Module(name="partner", requires=["llm"])
+    return Ctx(app.services, partner, User(1, "First", "Last", "username", Role.GUEST, "en", True)).ask(
+        "llm", "keep", title, conversation)
+
+
+def test_a_conversation_with_work_open_carries_on_for_a_day(chat, bot, model):
+    say(chat, "first")
+    assert keep(chat, "Plan <5a>") == 1
+    last_written(chat, 23 * 60)
+    say(chat, "second")
+    assert [one['content'] for one in model.asked[-1]] == ["first", "Hello there", "second"]
+    last_written(chat, 25 * 60)
+    say(chat, "third", message_id=200)
+    assert bot.last.text.endswith("Back to <i>Plan &lt;5a&gt;</i> or start a new conversation?")
+    press(chat, "llm:pick:new:200")
+    assert model.asked[-1] == [{'role': "user", 'content': "third"}]
+    last_written(chat, 61)
+    say(chat, "fourth")
+    assert model.asked[-1] == [{'role': "user", 'content': "fourth"}]
+
+
+def test_a_module_brings_back_the_conversation_its_work_belongs_to(chat, model):
+    say(chat, "first")
+    keep(chat, "Plan")
+    press(chat, "llm:fresh")
+    say(chat, "second")
+    assert keep(chat, "Plan", 1) == 1
+    say(chat, "third")
+    assert [one['content'] for one in model.asked[-1]] == ["first", "Hello there", "third"]
+
+
+def test_work_whose_conversation_is_gone_gets_a_new_one(chat, model):
+    say(chat, "first")
+    press(chat, "llm:delete_confirmed:1")
+    assert keep(chat, "Plan", 1) == 2
+    say(chat, "second")
+    assert model.asked[-1] == [{'role': "user", 'content': "second"}] and stored(chat)[-1][0] == 2
+
+
 def test_the_new_conversation_button_starts_over(chat, bot, model):
     say(chat, "first")
     say(chat, "/llm")
@@ -1042,6 +1082,29 @@ def test_everyone_is_forgotten_after_their_own_time(chat, bot, model):
     forget_old(chat)
     assert conversations_of(chat, user_id=2) == []
     assert conversations_of(chat, user_id=3) == [1]
+
+
+@pytest.mark.parametrize("is_by_hand", [True, False])
+def test_the_words_of_a_forgotten_conversation_go_with_it(chat, bot, model, is_by_hand):
+    say(chat, "my number is 4711")
+    state = chat.storage.module_state
+    state.set(1, "llm", "work", '{"conversation": 1, "title": "Plan"}')
+    press(chat, "llm:fresh")
+    assert "4711" in state.get(1, "llm", "said")
+    if is_by_hand:
+        press(chat, "llm:delete_confirmed:1")
+    else:
+        chat.storage.database.execute("UPDATE module_llm_messages SET created_at = '2020-01-01T10:00:00';")
+        forget_old(chat)
+    assert state.get(1, "llm", "said") is None and state.get(1, "llm", "work") is None
+
+
+@pytest.mark.parametrize("kept", ["\nfill it in", "[]", "4711"])
+def test_what_cannot_be_read_from_the_state_is_passed_over(chat, bot, model, kept):
+    for key in ("said", "held", "work"):
+        chat.storage.module_state.set(1, "llm", key, kept)
+    say(chat, "hello")
+    assert bot.last.text == "Hello there"
 
 
 def test_a_conversation_counts_from_its_last_message(chat, bot, model):
@@ -2325,3 +2388,154 @@ def test_the_web_rules_come_with_the_web_tools_only(chat, bot, model, monkeypatc
     monkeypatch.setattr(llm, "offered", lambda ctx: [pair for pair in offered(ctx) if pair[0].name != "llm"])
     say(chat, "again")
     assert "With the web tools" not in model.systems[-1] and "With the tools you act" in model.systems[-1]
+
+
+# ----- longer work of other modules -----
+
+@pytest.fixture
+def notes(chat):
+    found = Module(name="notes", requires=["llm"])
+
+    @found.action("step", is_step=True)
+    def step(_ctx) -> Outcome:
+        return Outcome.done("ok")
+
+    @found.action("show")
+    def show(_ctx) -> Outcome:
+        return Outcome.done("ok", view=View("Look", heading=None, buttons=[Button("Press", "press")]))
+
+    @found.action("sure", is_confirmed=True)
+    def sure(_ctx) -> Outcome:
+        return Outcome.ask("Sure?", lambda: "Did it", view=lambda ctx: View("After " + str(ctx.user.id), heading=None))
+
+    @found.callback("chosen", is_background=True)
+    def chosen(ctx) -> None:
+        ctx.ask("llm", "go_on", ctx.ask("llm", "held_words") + " - work on it")
+
+    @found.file(".note")
+    def read(_ctx, name: str, file_id: str) -> Outcome:
+        if file_id == "which":
+            return Outcome.done("Note", view=View("Which one?", heading=None, buttons=[Button("This", "chosen")]))
+        return Outcome.refused("No <b>notes</b>") if file_id == "bad" else Outcome.done("Note &lt;1&gt; of " + name)
+
+    chat.registry.add(found)
+    return chat
+
+
+def note_file(file_id: str) -> dict:
+    return {'document': {'file_id': file_id, 'file_unique_id': file_id, 'file_name': "a.note", 'file_size': 9}}
+
+
+def test_steps_of_longer_work_do_not_use_up_the_rounds(notes, model):
+    model.script = [calls(("notes_step", {})) for _ in range(llm.tool_rounds + 4)]
+    say(notes, "work")
+    assert len(model.asked) == llm.tool_rounds + 5
+    model.script, model.answer = [], calls(("notes_step", {}))
+    model.asked.clear()
+    say(notes, "work")
+    assert len(model.asked) == llm.tool_rounds + llm.step_rounds + 2
+
+
+def test_what_a_module_shows_comes_below_the_answer_with_its_own_buttons(notes, bot, model):
+    model.script = [calls(("notes_show", {}), ("notes_show", {})), [("answer", "Here")]]
+    say(notes, "show me")
+    assert [message.text for message in bot.sent[-2:]] == ["Here", "Look"]
+    assert bot.last.buttons == [("Press", "notes:press")] and loud(bot) == ["Look"]
+
+
+def test_a_thing_shown_without_a_word_is_answer_enough(notes, bot, model):
+    model.script = [calls(("notes_show", {})), []]
+    say(notes, "show me")
+    assert answers(bot) == ["Look"]
+
+
+def test_a_file_another_module_reads_comes_as_its_words(notes, bot, model):
+    send(notes, note_file("good"), "read it")
+    assert model.asked[0][-1]['content'] == "[File: a.note]\nNote <1> of a.note\nread it"
+
+
+def test_links_in_a_file_of_another_module_are_not_opened(notes, model, web):
+    for module in (notes.registry.get("notes"),):
+        module.readers.clear()
+
+        @module.file(".note")
+        def read(_ctx, _name: str, _file_id: str) -> Outcome:
+            return Outcome.done("See https://example.com/secret")
+
+    model.script = [calls(("llm_fetch", {'url': "https://example.com/secret"})), [("answer", "No")]]
+    send(notes, note_file("good"), "read it")
+    assert results(model)[0]['status'] == "refused" and web.opened == []
+
+
+def test_held_messages_stay_when_the_assistant_is_busy(notes, bot, model, monkeypatch):
+    send(notes, note_file("which"), "read it")
+    monkeypatch.setattr(llm, "answering", {1})
+    press(notes, "notes:chosen")
+    assert model.asked == []
+    monkeypatch.setattr(llm, "answering", set())
+    press(notes, "notes:chosen")
+    assert model.asked[0][-1]['content'].endswith("read it\nread it - work on it")
+
+
+def test_deleting_the_history_forgets_the_words_and_the_held_files(notes, model):
+    say(notes, "my number is 4711")
+    send(notes, note_file("which"), "read it")
+    keep(notes, "Plan")
+    state = notes.storage.module_state
+    assert all(state.get(1, "llm", key) for key in ("said", "held", "work"))
+    press(notes, "llm:wipe_confirmed")
+    assert not any(state.get(1, "llm", key) for key in ("said", "held", "work", "last_at"))
+
+
+def test_the_words_of_the_person_belong_to_one_conversation(notes, model):
+    partner = Module(name="partner", requires=["llm"])
+    ctx = Ctx(notes.services, partner, User(1, "First", "Last", "username", Role.GUEST, "en", True))
+    say(notes, "first")
+    say(notes, "second")
+    assert ctx.ask("llm", "said") == "\nfirst\nsecond"
+    press(notes, "llm:fresh")
+    say(notes, "third")
+    assert ctx.ask("llm", "said") == "\nthird"
+    keep(notes, "Plan", 1)
+    assert ctx.ask("llm", "said") == ""
+
+
+def test_a_file_another_module_refuses_is_answered_with_its_reason(notes, bot, model):
+    send(notes, note_file("bad"))
+    assert answers(bot) == ["No <b>notes</b>"] and model.asked == []
+
+
+def test_a_module_kept_out_reads_no_files(notes, bot, model):
+    notes.storage.module_state.set(1, "llm", "off.notes", "1")
+    bot.downloads["good"] = b"plain words"
+    send(notes, note_file("good"))
+    assert model.asked[0][-1]['content'] == "[File: a.note]\nplain words"
+
+
+def test_a_file_with_a_question_waits_for_the_answer_before_the_model_is_asked(notes, bot, model):
+    send(notes, note_file("which"), "first words")
+    send(notes, note_file("which"), "second words")
+    assert answers(bot) == ["Which one?", "Which one?"] and model.asked == []
+    press(notes, "notes:chosen")
+    assert model.asked[0][-1]['content'] == ("[File: a.note]\nNote\nfirst words\n[File: a.note]\nNote\nsecond words\n"
+                                             "first words\nsecond words - work on it")
+    press(notes, "notes:chosen")
+    assert model.asked[1][-1]['content'] == " - work on it"
+
+
+def test_what_the_person_said_is_kept_apart_from_files(notes, model):
+    say(notes, "hello")
+    send(notes, note_file("good"), "read it")
+    ctx = Ctx(notes.services, Module(name="partner", requires=["llm"]),
+              User(1, "First", "Last", "username", Role.GUEST, "en", True))
+    assert ctx.ask("llm", "said").split("\n") == ["", "hello", "read it"] and ctx.ask("llm", "turn") == "3"
+    press(notes, "llm:fresh")
+    assert ctx.ask("llm", "said") == ""
+
+
+def test_what_a_module_shows_after_a_confirmed_action_waits_for_the_button(notes, bot, model):
+    model.script = [calls(("notes_sure", {})), [("answer", "Press")]]
+    say(notes, "do it")
+    assert "After 1" not in [message.text for message in bot.sent]
+    press(notes, bot.last.buttons[0][1])
+    assert bot.last.text == "After 1" and bot.edited[-1].text.endswith("Did it")

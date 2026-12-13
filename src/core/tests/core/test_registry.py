@@ -166,3 +166,14 @@ def test_two_modules_cannot_share_a_tool_name(registry):
     with pytest.raises(ValueError):
         registry.add(second)
     assert registry.get("module1_add") is None
+
+
+def test_files_of_one_ending_have_one_reader(registry, module1, module2):
+    module1.file(".txt", ".md")(handler)
+    registry.add(module1)
+    assert registry.reader(".md") == (module1, module1.readers[0])
+    assert registry.reader(".doc") is None
+    module2.file(".doc", ".txt")(handler)
+    with pytest.raises(ValueError):
+        registry.add(module2)
+    assert registry.reader(".doc") is None and registry.get("module2") is None

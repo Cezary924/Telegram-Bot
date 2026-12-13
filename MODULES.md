@@ -82,19 +82,20 @@ module = Module(
 
 ## 🧩 Declarations
 
-| Decorator                                                                                | What it does                                                      |
-|------------------------------------------------------------------------------------------|-------------------------------------------------------------------|
-| ```@module.command("name", role=, description=, is_background=)```                       | registers ```/name``` and adds it to the Telegram command menu    |
-| ```@module.callback("action", role=, is_background=)```                                  | handles the button ```module:action:arguments```                  |
-| ```@module.view("name", parent=, title=)```                                              | builds a screen, placed under ```parent``` in the module tree     |
-| ```@module.settings(role=)```                                                            | builds the module's settings screen, listed in ```/settings```    |
-| ```@module.state("name", role=, is_background=)```                                       | takes plain messages while the user sits on the screen ```name``` |
-| ```@module.match(predicate, priority=, role=, is_background=, is_personal=)```           | takes messages matching ```predicate(text)```                     |
-| ```@module.job(interval=, name=, is_aligned=)```                                         | runs every ```interval``` seconds in its own thread               |
-| ```@module.action("name", parameters=, optional=, description=, role=, is_confirmed=)``` | lets the assistant do ```name``` for the user                     |
-| ```@module.context()```                                                                  | tells the assistant what the module knows about the user          |
-| ```@module.expose("name", is_writing=)```                                                | lets the modules that require or use this one read ```name```     |
-| ```@module.form("name", questions, parent=, title=)```                                   | asks its questions one by one and passes the answers on           |
+| Decorator                                                                                                 | What it does                                                      |
+|-----------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------|
+| ```@module.command("name", role=, description=, is_background=)```                                        | registers ```/name``` and adds it to the Telegram command menu    |
+| ```@module.callback("action", role=, is_background=)```                                                   | handles the button ```module:action:arguments```                  |
+| ```@module.view("name", parent=, title=)```                                                               | builds a screen, placed under ```parent``` in the module tree     |
+| ```@module.settings(role=)```                                                                             | builds the module's settings screen, listed in ```/settings```    |
+| ```@module.state("name", role=, is_background=)```                                                        | takes plain messages while the user sits on the screen ```name``` |
+| ```@module.match(predicate, priority=, role=, is_background=, is_personal=)```                            | takes messages matching ```predicate(text)```                     |
+| ```@module.job(interval=, name=, is_aligned=)```                                                          | runs every ```interval``` seconds in its own thread               |
+| ```@module.action("name", parameters=, optional=, description=, role=, is_confirmed=, is_step=, when=)``` | lets the assistant do ```name``` for the user                     |
+| ```@module.file(".docx")```                                                                               | reads files of that ending sent to the assistant                  |
+| ```@module.context()```                                                                                   | tells the assistant what the module knows about the user          |
+| ```@module.expose("name", is_writing=)```                                                                 | lets the modules that require or use this one read ```name```     |
+| ```@module.form("name", questions, parent=, title=)```                                                    | asks its questions one by one and passes the answers on           |
 
 - ```role``` defaults to ```Role.GUEST```.
 - There are three ranks: ```Role.BANNED```, ```Role.GUEST``` and ```Role.ADMIN```. Everyone new is a guest.
@@ -268,7 +269,8 @@ def act_list(ctx: Ctx) -> Outcome:
 
 - An action runs with the ```Ctx``` of the person talking, like any handler. The model chooses the arguments only, never
   the person, so nothing it sends reaches anybody else's data.
-- Arguments are ```str```, ```int```, ```float``` or ```bool```, and each one is required, unless it is named in
+- Arguments are ```str```, ```int```, ```float``` or ```bool```, a list of one of them - ```[int]``` - or a list of
+  things with named parts - ```[{'line': int, 'text': str}]```. Each one is required, unless it is named in
   ```optional=["date"]``` - then one the model leaves out comes as ```None```. The core turns ```"3"``` into ```3``` and
   refuses what does not fit before the module sees it.
 - The module checks the values with the same functions its screens use. What ```ctx.retry``` shows on a screen,
@@ -277,10 +279,20 @@ def act_list(ctx: Ctx) -> Outcome:
 - A parameter naming a user - ```user```, ```user_id```, ```other_user``` - is refused when the module loads, so an
   action can never be pointed at somebody else.
 - ```Outcome.done(result)``` is the answer - a short text, or a list or a dict of plain values for the model to read.
+  ```Outcome.done(result, view=View(...))``` also shows the person a message of the module, with its own buttons, below
+  the answer of the assistant. When a module gives several, only the last one is shown. A function given instead of a
+  view gets the ```ctx``` and builds the view once the answer is ready. ```Outcome.ask``` takes ```view=``` as well and
+  shows it after the person agrees.
 - ```Outcome.ask(question, then)``` says what would happen. With ```is_confirmed=True``` the person gets the question
   with ✅ and ❌ buttons. ✅ runs the action again from the start, so everything is checked once more, and only then calls
   ```then()```, whose text takes the place of the question. Without ```is_confirmed``` the core calls ```then()``` at
-  once.
+  once. When the question is about something that may change before the answer, ```basis=``` names its state, for example
+  the number of the last change. If it is different after ✅, nothing is done and the person is told to ask again.
+- The assistant may use tools a few times before it has to answer. ```is_step=True``` is for an action that is one of many
+  steps of longer work, such as reading a document part by part - it does not count towards that limit.
+- With ```when=``` - a function that gets the ```ctx``` - the core runs the action by itself before every answer it says
+  yes to, and the model starts with the result. It suits a thing being worked on, which the model should never guess.
+  Such an action cannot have required parameters.
 - An action is offered only to people who may use its module, and with ```role=``` only to those with the rank. A module
   turned off, or one that did not load, offers nothing.
 - The model knows an action as ```module_action```, like ```reminder_add```. What it reads about it are texts like any
@@ -298,8 +310,35 @@ def summary(ctx: Ctx) -> str:
 The summary is markup like every other text, so whatever the user wrote is escaped. The core turns it into plain text
 and keeps five lines at most. In the assistant's settings the person decides which modules it may read and act in.
 
+A file sent to the assistant goes to the module that reads its ending, if the person may use it. The function gets the
+name and the ```file_id``` for ```ctx.download```, and what it gives back becomes part of the message the model reads.
+```Outcome.refused``` is shown to the person instead, and the model is not asked:
+
+```python
+@module.file(".docx")
+def take_file(ctx: Ctx, name: str, file_id: str) -> Outcome:
+    data = ctx.download(file_id)
+    if data is None:
+        return Outcome.refused(ctx.t("unreadable"))
+    return Outcome.done(ctx.t("file", file=saved(ctx, name, file_id)))
+```
+
+With ```Outcome.done(text, view=...)``` the person first gets that view, for example a question what to do with the file,
+and the model waits. The module then calls ```ctx.ask("llm", "go_on", words)``` from a button, and the model gets the held
+messages followed by ```words```. ```ctx.ask("llm", "held_words")``` is what the person wrote with them.
+
+The model answers one message at a time, so the button should do nothing while ```ctx.ask("llm", "is_busy")``` is true.
+
+Two modules cannot read files of the same ending - the second one is skipped.
+
+A module that works on something for longer calls ```ctx.ask("llm", "keep", title)```. The conversation then stays open for
+a day, not fifteen minutes, and later the person is asked by that title whether to come back to it. The answer is the
+number of the conversation, and passing it as another argument brings that conversation back. ```"said"``` gives what the
+person wrote in this conversation, and ```"turn"``` changes with every message the model answers.
+
 > Only a module with ```is_assistant=True``` in its manifest gets ```ctx.assistant```: ```modules()```, ```actions()```,
-> ```act(module, action, arguments, is_confirmed=)``` and ```context(module)```, always for ```ctx.user```.
+> ```act(module, action, arguments, is_confirmed=, basis=)```, ```context(module)```, ```reader(file_name)```,
+> ```read(file_name, file_id)``` and ```show(module, view)```, always for ```ctx.user```.
 
 ## 🎒 Context
 
@@ -334,8 +373,8 @@ ctx.log("Reminder set")  # "Reminder set: user 1."
 ctx.error("It failed", str(error))  # the same with a detail, its addresses cut down to the host
 ctx.retry(problem)  # the same screen again, with the problem above the question
 ctx.close_screen()  # closes the screen the user acted on, ending the flow
-ctx.send_file(path, "video")  # audio, document, photo, video or voice
-ctx.send_album(pictures)  # pictures as albums of up to ten
+ctx.send_file(path, "video")  # audio, document, photo, video or voice, gives the number of the message
+ctx.send_album(pictures)  # pictures as albums of up to ten, gives the numbers of the messages
 ctx.file_limit  # the largest file Telegram lets a bot upload
 ctx.download(file_id)  # the bytes of a file the person sent, None when Telegram refuses
 ctx.download_limit  # the largest file Telegram lets a bot download
@@ -364,8 +403,8 @@ ctx.notify(user_id, view)  # writes to another user as a notification
 > External modules do not have these attributes at all.
 
 A background job handler takes a ```JobCtx``` instead: ```db```, ```t(key, language)```, ```language_of(user_id)```,
-```can_use(user_id)```, ```send(user_id, view)``` and ```log```. ```can_use``` tells whether a person still has access
-to the module, and ```send``` returns ```False``` when the message was not delivered.
+```state_of(user_id)```, ```can_use(user_id)```, ```send(user_id, view)``` and ```log```. ```can_use``` tells whether a
+person still has access to the module, and ```send``` returns ```False``` when the message was not delivered.
 
 ## 🤝 Working with other modules
 

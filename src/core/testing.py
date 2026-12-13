@@ -88,13 +88,16 @@ class SentFile:
     name: str
     caption: str | None = None
     is_silent: bool = False
+    data: bytes = b""
 
 
 def file_recorder(kind: str):
     def send(self, chat_id: int, file, caption: str | None = None,
-             disable_notification: bool = False) -> None:
+             disable_notification: bool = False) -> telebot.types.Message:
         self.files.append(SentFile(chat_id, kind, os.path.basename(getattr(file, 'name', "")),
-                                   caption, disable_notification))
+                                   caption, disable_notification, file.read()))
+        self._message_id += 1
+        return make_message("", chat_id, self._message_id)
 
     return send
 
@@ -126,8 +129,7 @@ class FakeBot:
     def send_photo(self, chat_id: int, photo, caption: str | None = None, disable_notification: bool = False,
                    parse_mode: str | None = None, reply_markup=None) -> telebot.types.Message:
         if not isinstance(photo, bytes):
-            file_recorder("photo")(self, chat_id, photo, caption, disable_notification)
-            return make_message("", chat_id, 0)
+            return file_recorder("photo")(self, chat_id, photo, caption, disable_notification)
         self._message_id += 1
         message = SentMessage(chat_id, caption or "", self._message_id, parse_mode, reply_markup,
                               disable_notification, photo)
@@ -175,8 +177,13 @@ class FakeBot:
     def texts(self) -> list[str]:
         return [message.text for message in self.sent]
 
-    def send_media_group(self, _chat_id: int, media: list) -> None:
+    def send_media_group(self, chat_id: int, media: list) -> list[telebot.types.Message]:
         self.albums.append([os.path.basename(getattr(one.media.file, 'name', "")) for one in media])
+        sent = []
+        for _ in media:
+            self._message_id += 1
+            sent.append(make_message("", chat_id, self._message_id))
+        return sent
 
     def clear(self) -> None:
         self.albums.clear()

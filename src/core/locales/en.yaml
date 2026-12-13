@@ -37,6 +37,7 @@ assistant:
   unknown: The Bot has no such action for you
   wrong_arguments: These arguments do not fit, the action takes {expected}
   optional: optional
+  outdated: Something has changed since this question, so nothing was done. Ask for it once more
 
 bot_started: The Bot has been started successfully!
 bot_stopped: The Bot has been stopped!

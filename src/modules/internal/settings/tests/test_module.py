@@ -16,7 +16,8 @@ def press(app, data: str):
     app.router.handle_callback(make_callback(data, message_id=app.services.bot.last.message_id))
 
 
-settings_modules = ["downloader", "llm", "counter", "bodytracker", "foodtracker", "drinktracker", "breathalyser"]
+settings_modules = ["downloader", "llm", "documents", "counter", "bodytracker", "foodtracker", "drinktracker",
+                    "breathalyser"]
 
 
 def test_the_menu_lists_every_setting(app, bot):
@@ -194,7 +195,8 @@ def open_modules(app):
     press(app, "settings:modules")
 
 
-def test_a_module_without_a_place_is_listed_last(app, bot):
+def test_a_module_without_a_place_is_listed_last(app, bot, monkeypatch):
+    monkeypatch.setattr("modules.internal.settings.module.page_size", 20)
     add_module_with_settings(app)
     open_modules(app)
     assert [data for _, data in bot.last.buttons][:-3] == \

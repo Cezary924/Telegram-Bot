@@ -9,6 +9,7 @@ new: New conversation
 fresh_done: A new conversation has started
 continue: Continue
 ask: Your last message was {minutes} minutes ago. Carry on with that conversation or start a new one?
+ask_work: Back to {title} or start a new conversation?
 waiting: Analyzing
 writing: Writing
 thinking: Thinking

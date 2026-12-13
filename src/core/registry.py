@@ -1,4 +1,4 @@
-from core.module import Callback, Command, Job, Matcher, Module, State, ViewHandler
+from core.module import Callback, Command, Job, Matcher, Module, Reader, State, ViewHandler
 
 
 class Registry:
@@ -6,6 +6,7 @@ class Registry:
         self._modules: dict[str, Module] = {}
         self._commands: dict[str, Module] = {}
         self._tools: dict[str, Module] = {}
+        self._endings: dict[str, Module] = {}
 
     def add(self, module: Module) -> None:
         if module.name in self._modules:
@@ -20,11 +21,18 @@ class Registry:
             if owner is not None:
                 raise ValueError("Action '" + action.tool + "' is declared by '" + owner.name +
                                  "' and '" + module.name + "'")
+        endings = [ending for reader in module.readers for ending in reader.endings]
+        for ending in endings:
+            owner = self._endings.get(ending)
+            if owner is not None:
+                raise ValueError("Files '" + ending + "' are read by '" + owner.name + "' and '" + module.name + "'")
         self._modules[module.name] = module
         for command in module.commands:
             self._commands[command.name] = module
         for action in module.actions:
             self._tools[action.tool] = module
+        for ending in endings:
+            self._endings[ending] = module
 
     def get(self, name: str) -> Module | None:
         return self._modules.get(name)
@@ -34,6 +42,12 @@ class Registry:
 
     def names(self) -> list[str]:
         return [module.name for module in self.modules()]
+
+    def reader(self, ending: str) -> tuple[Module, Reader] | None:
+        module = self._endings.get(ending)
+        if module is None:
+            return None
+        return module, next(reader for reader in module.readers if ending in reader.endings)
 
     def command(self, name: str) -> tuple[Module, Command] | None:
         module = self._commands.get(name)
