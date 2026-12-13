@@ -215,7 +215,7 @@ def test_a_file_goes_to_the_module_that_reads_it(assistant, services, user, note
 
 def test_a_file_that_breaks_its_reader_is_refused_and_logged(assistant, capsys):
     assert assistant.read("a.txt", "broken") == Outcome.refused("Error. Please, try again later.")
-    assert "Reading a file failed in 'notes' - RuntimeError." in printed(capsys)
+    assert "Reading a file failed in 'notes' - RuntimeError: user 1." in printed(capsys)
 
 
 def test_a_view_is_shown_as_the_module_it_belongs_to(assistant, services):
@@ -229,7 +229,8 @@ def test_a_view_can_be_built_when_it_is_shown(assistant, services, capsys):
     assert assistant.show("notes", lambda ctx: View("for " + str(ctx.user.id)))
     assert services.bot.last.text.endswith("for 1")
     assert not assistant.show("notes", lambda ctx: None) and not assistant.show("notes", failing)
-    assert len(services.bot.sent) == 1 and "Showing a view failed in 'notes' - ZeroDivisionError." in printed(capsys)
+    assert len(services.bot.sent) == 1
+    assert "Showing a view failed in 'notes' - ZeroDivisionError: user 1." in printed(capsys)
 
 
 def test_an_action_is_due_when_its_module_says_so(assistant, services, user, notes, capsys):
@@ -237,6 +238,6 @@ def test_an_action_is_due_when_its_module_says_so(assistant, services, user, not
         notes.action(name, when=when)(lambda ctx: Outcome.done(""))
     due = {action.name: assistant.is_due(notes, action) for action in notes.actions[-4:]}
     assert due == {'mark': False, 'ready': True, 'late': False, 'faulty': False}
-    assert "Action failed in 'notes' - ZeroDivisionError." in printed(capsys)
+    assert "Action failed in 'notes' - ZeroDivisionError: user 1." in printed(capsys)
     services.storage.access.allow(user, "notes", False)
     assert not assistant.is_due(notes, notes.actions[-3])

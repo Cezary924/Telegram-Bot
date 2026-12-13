@@ -100,7 +100,8 @@ class Assistant:
         try:
             return bool(action.when(create_context(self._services, module, self._user)))
         except Exception as error:
-            print_error("Action failed in '" + module.name + "' - " + type(error).__name__ + ".", str(error))
+            print_error("Action failed in '" + module.name + "' - " + type(error).__name__ + ": "
+                        + self._user.label + ".", str(error))
             return False
 
     def reader(self, file_name: str) -> Module | None:
@@ -115,7 +116,8 @@ class Assistant:
         try:
             return reader.handler(create_context(self._services, module, self._user), file_name, file_id)
         except Exception as error:
-            print_error("Reading a file failed in '" + module.name + "' - " + type(error).__name__ + ".", str(error))
+            print_error("Reading a file failed in '" + module.name + "' - " + type(error).__name__ + ": "
+                        + self._user.label + ".", str(error))
             return Outcome.refused(self.core_text("error"))
 
     def show(self, module_name: str, view: View | Callable) -> bool:
@@ -124,8 +126,8 @@ class Assistant:
             try:
                 view = view(create_context(self._services, module, self._user))
             except Exception as error:
-                print_error("Showing a view failed in '" + module_name + "' - " + type(error).__name__ + ".",
-                            str(error))
+                print_error("Showing a view failed in '" + module_name + "' - " + type(error).__name__ + ": "
+                            + self._user.label + ".", str(error))
                 return False
             if view is None:
                 return False
