@@ -1,7 +1,7 @@
 import pytest
 
 from core.roles import Role
-from core.testing import make_callback, make_message
+from core.testing import make_callback, make_message, printed
 from modules.internal.admin import module as admin
 
 
@@ -196,6 +196,16 @@ def test_deleting_a_user_asks_first(boss, bot):
     assert "has been deleted" in bot.last.text
 
 
+def test_deleting_a_user_cleans_the_log(boss, bot, tmp_path, monkeypatch):
+    monkeypatch.setattr(admin.paths, "log_dir", str(tmp_path))
+    written = tmp_path / "log_2026-01-01.log"
+    written.write_text(" 2026-01-01 10:00:00 \n Message (text): user 2. \n", encoding='utf8')
+    add_people(boss, 1)
+    open_menu(boss)
+    press(boss, "admin:wipe_confirmed:2")
+    assert written.read_text(encoding='utf8') == ""
+
+
 def test_statistics_count_everyone(boss, bot):
     add_people(boss, 3)
     add_people(boss, 0)
@@ -257,18 +267,28 @@ def test_the_bot_screen_shows_the_version(boss, bot):
     open_menu(boss)
     press(boss, "admin:bot")
     assert "Version: <i>" in bot.last.text
-    assert [data for _, data in bot.last.buttons] == ["admin:log", "admin:restart",
+    assert [data for _, data in bot.last.buttons] == ["admin:log", "admin:backup", "admin:restart",
                                                       "core:back", "core:home", "core:close"]
+
+
+def test_a_former_admin_cannot_step_back_into_the_menu(boss, bot):
+    open_menu(boss)
+    press(boss, "admin:users")
+    boss.storage.users.set_role(1, Role.GUEST)
+    press(boss, "core:back")
+    assert bot.last.text.startswith("Sorry, you cannot use this command")
+    assert boss.storage.navigation.current(1) is None
 
 
 def test_the_log_screen_reads_the_newest_file(boss, bot, tmp_path, monkeypatch):
     monkeypatch.setattr(admin.paths, "log_dir", str(tmp_path))
-    (tmp_path / "log_2026-01-01.log").write_text("older\n", encoding='utf8')
-    (tmp_path / "log_2026-01-02.log").write_text("line one\nline two\n", encoding='utf8')
+    (tmp_path / "log_2026-01-01.log").write_text("".join(str(one) + "\n" for one in range(100)), encoding='utf8')
+    (tmp_path / "log_2026-01-02.log").write_text("<a href='x'>one</a>\n<oops> & two\n", encoding='utf8')
     open_menu(boss)
     press(boss, "admin:bot")
     press(boss, "admin:log")
-    assert bot.last.text.endswith("```\nline one\nline two\n```")
+    assert "<pre>72\n73\n" in bot.last.text
+    assert bot.last.text.endswith("99\n&lt;a href='x'&gt;one&lt;/a&gt;\n&lt;oops&gt; &amp; two</pre>")
 
 
 def test_the_log_screen_survives_an_empty_directory(boss, bot, tmp_path, monkeypatch):
@@ -277,6 +297,32 @@ def test_the_log_screen_survives_an_empty_directory(boss, bot, tmp_path, monkeyp
     press(boss, "admin:bot")
     press(boss, "admin:log")
     assert bot.last.text.endswith("There is nothing in the log yet.")
+
+
+def test_a_backup_is_made_on_demand(boss, bot):
+    open_menu(boss)
+    press(boss, "admin:bot")
+    press(boss, "admin:backup")
+    assert "There is no backup yet\nBackups: <i>0</i>" in bot.last.text
+    press(boss, "admin:backup_make")
+    boss.router.wait_for_tasks()
+    assert bot.last.text.endswith("The backup has been made ✅")
+    open_menu(boss)
+    press(boss, "admin:bot")
+    press(boss, "admin:backup")
+    assert "Last backup: <i>" in bot.last.text and "Backups: <i>1</i>" in bot.last.text
+
+
+def test_a_backup_that_fails_says_so(boss, bot, monkeypatch, capsys):
+    def refuse(_backups):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr("core.backup.Backups.make", refuse)
+    open_menu(boss)
+    press(boss, "admin:backup_make")
+    boss.router.wait_for_tasks()
+    assert bot.last.text.endswith("The backup could not be made, the log says why 💔")
+    assert "Could not make a backup - OSError in 'admin': user 1." in printed(capsys)
 
 
 def test_restarting_asks_first(boss, bot, monkeypatch):

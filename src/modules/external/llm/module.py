@@ -1,9 +1,7 @@
 import base64
-import ipaddress
 import json
 import os
 import re
-import socket
 import sqlite3
 import subprocess
 import threading
@@ -19,6 +17,7 @@ import requests
 from bs4 import BeautifulSoup
 
 from core.api import Action, Button, Ctx, Html, JobCtx, Module, Outcome, View, bold, escape, italic, labelled, plain
+from core.web import Blocked, check_address, proxies
 
 module = Module(name="llm", place=20, is_guarded=True, is_assistant=True,
                 config_keys=["llm_url", "llm_model", "llm_prompt"], tokens=["llm_key", "firecrawl_key"],
@@ -462,12 +461,6 @@ def stream(ctx: Ctx, messages: list[dict], thinking: bool,
 
 # ----- web -----
 
-class Blocked(Exception):
-    def __init__(self, key: str, **values) -> None:
-        super().__init__(key)
-        self.key, self.values = key, values
-
-
 def normal(url: str) -> str:
     parts = urlsplit(url.strip())
     return urlunsplit((parts.scheme.lower(), parts.netloc.lower(), parts.path, parts.query, ""))
@@ -492,39 +485,6 @@ def remember_seen(ctx: Ctx, urls: list[str]) -> None:
         ctx.state.set(seen_key, json.dumps(known[-seen_size:]))
 
 
-def is_public(address: str) -> bool:
-    try:
-        found = ipaddress.ip_address(address.split("%")[0])
-    except ValueError:
-        return False
-    if isinstance(found, ipaddress.IPv6Address) and found.ipv4_mapped is not None:
-        return is_public(str(found.ipv4_mapped))
-    return found.is_global and not found.is_multicast
-
-
-def checked(url: str) -> None:
-    parts = urlsplit(url)
-    try:
-        port = parts.port or (443 if parts.scheme == "https" else 80)
-    except ValueError as error:
-        raise Blocked("address") from error
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
-        raise Blocked("address")
-    try:
-        found = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError) as error:
-        raise Blocked("unreachable") from error
-    if not found or not all(is_public(str(address[0])) for *_, address in found):
-        raise Blocked("private")
-
-
-def peer_of(response: requests.Response) -> str:
-    try:
-        return str(response.raw.connection.sock.getpeername()[0])
-    except (AttributeError, IndexError, OSError, TypeError):
-        return ""
-
-
 def body_of(response: requests.Response) -> bytes:
     chunks, size, until = [], 0, time.monotonic() + web_deadline
     for chunk in response.iter_content(64 * 1024):
@@ -539,11 +499,10 @@ def downloaded(ctx: Ctx, url: str) -> tuple[str, str, bytes]:
     headers = browser | {'Accept-Language': regions.get(ctx.user.language, default_region)[1]}
     with requests.Session() as session:
         session.trust_env = False
+        session.proxies = proxies()
         for _ in range(web_redirects + 1):
-            checked(url)
+            check_address(url)
             with session.get(url, headers=headers, timeout=web_timeouts, stream=True, allow_redirects=False) as got:
-                if not is_public(peer_of(got)):
-                    raise Blocked("private")
                 if got.is_redirect:
                     url = urljoin(url, got.headers['location'])
                     continue

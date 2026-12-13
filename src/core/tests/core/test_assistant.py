@@ -128,7 +128,7 @@ def test_access_taken_away_stops_a_confirmed_action(assistant, services, user, s
 
 def test_a_failing_action_is_refused_and_logged(assistant, capsys):
     assert assistant.act("notes", "broken", {}) == Outcome.refused("Error. Please, try again later.")
-    assert "Action failed in 'notes' - RuntimeError." in printed(capsys)
+    assert "Action failed in 'notes' - RuntimeError: user 1." in printed(capsys)
 
 
 def test_the_context_is_plain_and_short(assistant, monkeypatch):
@@ -150,7 +150,7 @@ def failing(_ctx):
 def test_a_failing_context_is_left_out(assistant, notes, capsys):
     notes.summary = failing
     assert assistant.context("notes") == ""
-    assert "Context failed in 'notes' - ZeroDivisionError." in printed(capsys)
+    assert "Context failed in 'notes' - ZeroDivisionError: user 1." in printed(capsys)
 
 
 def test_an_optional_argument_left_out_comes_as_none(assistant):

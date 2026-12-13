@@ -17,7 +17,8 @@ core_icons = {'access.request_button': "🙋", 'access.grant_button': "✅", 'ac
 core_endings = {'access.denied': "🔒", 'access.requested': "📨", 'access.granted': "✅",
                 'access.refused': "😞", 'access.decided_grant': "✅", 'access.decided_refuse': "❌",
                 'banned_info': "😐", 'permission_denied.text': "😭", 'permission_denied.hint': "🧑‍🔬",
-                'not_working_buttons': "😥", 'unknown_command': "💔", 'unknown_message': "💔", 'bot_updated': "🙏",
+                'not_working_buttons': "😥", 'unknown_command': "💔", 'unknown_message': "💔", 'too_many_tasks': "⏳",
+                'bot_updated': "🙏",
                 'consent.agreement.text': "💝", 'consent.accepted.text': "💞", 'consent.accepted.ready': "🫡",
                 'consent.declined.text': "😞", 'consent.declined.goodbye': "😄"}
 
@@ -48,7 +49,7 @@ def full_key(namespace: str, key: str) -> str:
 
 def load_locale_file(path: str) -> dict[str, str]:
     with open(path, encoding='utf8') as f:
-        data = yaml.load(f, Loader=yaml.Loader)
+        data = yaml.load(f, Loader=yaml.SafeLoader)
     return flatten(data) if data else {}
 
 

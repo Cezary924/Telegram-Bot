@@ -210,6 +210,5 @@ def deletedata(ctx: AdvancedCtx) -> View:
 @module.callback("deletedata_confirmed")
 def delete_data(ctx: AdvancedCtx) -> View:
     ctx.close_screen()
-    ctx.users.delete(ctx.user.id)
-    ctx.log("Data deleted")
+    ctx.forget(ctx.user.id)
     return View(text=ctx.t("deletedata_done"))

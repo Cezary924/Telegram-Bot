@@ -1,5 +1,6 @@
 from datetime import date
 
+from core import paths
 from core.api import Module, Profile, View, years_before
 from core.roles import Role
 from core.testing import make_callback, make_message
@@ -148,6 +149,15 @@ def test_deleting_data_removes_everything(app, bot):
     assert not app.storage.users.exists(1)
     assert app.storage.profiles.get(1) == Profile()
     assert app.storage.navigation.current(1) is None
+
+
+def test_deleting_data_cleans_the_log(app, bot, tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, "log_dir", str(tmp_path))
+    written = tmp_path / "log_2026-01-01.log"
+    written.write_text(" 2026-01-01 10:00:00 \n Message (text): user 1. \n", encoding='utf8')
+    open_menu(app)
+    press(app, "settings:deletedata_confirmed")
+    assert written.read_text(encoding='utf8') == ""
 
 
 def test_going_back_walks_up_the_menu(app, bot):
