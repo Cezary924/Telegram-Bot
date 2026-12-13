@@ -32,6 +32,7 @@ menu_closed: The menu has been closed
 not_working_buttons: Sorry, this button does not work anymore...
 unknown_command: Sorry, I do not understand this command...
 unknown_message: Sorry, I do not understand...
+too_many_tasks: I am still busy with your previous requests, wait for them to finish
 assistant:
   unknown: The Bot has no such action for you
   wrong_arguments: These arguments do not fit, the action takes {expected}
@@ -40,6 +41,7 @@ assistant:
 bot_started: The Bot has been started successfully!
 bot_stopped: The Bot has been stopped!
 bot_failed: The Bot has encountered an error!
+backup_failed: The weekly backup could not be made, the Bot keeps trying
 
 new_user:
   text: A new user has met the Bot

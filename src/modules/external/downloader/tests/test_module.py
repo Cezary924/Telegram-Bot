@@ -1,12 +1,20 @@
 import json
 import os
+import socket
+import threading
+import time
+from collections.abc import Iterator
+from contextlib import suppress
+from socketserver import StreamRequestHandler, ThreadingTCPServer
 
 import pytest
 from yt_dlp import YoutubeDL
 from yt_dlp.networking import Request
+from yt_dlp.utils import DownloadError
 
 from core.api import Role
 from core.testing import make_callback, make_message, printed
+from core.web import proxy_address
 from modules.external.downloader import module as downloader
 
 link1 = "https://example.com/watch?v=1"
@@ -169,12 +177,12 @@ def options(tmp_path, kind: str = "video") -> dict:
 
 def test_ffmpeg_brings_the_merging_format(monkeypatch, tmp_path):
     monkeypatch.setattr(downloader, "has_ffmpeg", lambda: True)
-    assert options(tmp_path)['format'] == "bv*+ba/b"
+    assert options(tmp_path)['format'] == "bv*[url^=http]+ba[url^=http]/b[url^=http]"
 
 
 def test_without_ffmpeg_only_a_single_file_is_asked_for(monkeypatch, tmp_path):
     monkeypatch.setattr(downloader, "has_ffmpeg", lambda: False)
-    assert options(tmp_path)['format'] == "b[ext=mp4]/b"
+    assert options(tmp_path)['format'] == "b[url^=http][ext=mp4]/b[url^=http]"
 
 
 def test_the_limit_reaches_yt_dlp(tmp_path):
@@ -293,7 +301,7 @@ def test_an_unknown_format_is_refused(app, bot):
 
 def test_sound_is_asked_for_as_mp3(tmp_path):
     asked = options(tmp_path, "audio")
-    assert asked['format'] == "bestaudio/best"
+    assert asked['format'] == "bestaudio[url^=http]/best[url^=http]"
     assert asked['postprocessors'][0]['preferredcodec'] == "mp3"
     assert 'merge_output_format' not in asked
 
@@ -358,6 +366,29 @@ def test_nothing_fits_when_even_the_smallest_is_too_big(tmp_path, with_ffmpeg):
     assert downloader.video_formats(options(tmp_path), info, 50 * megabyte) == []
 
 
+def test_a_film_without_a_format_to_take_is_not_called_too_big(app, bot, monkeypatch, capsys):
+    monkeypatch.setattr(downloader, "has_ffmpeg", lambda: False)
+    info = video_info(stream("a", size=megabyte, is_sound=True), stream("v480", 480, megabyte))
+    monkeypatch.setattr(downloader, "look_up", lambda _tool, _url: info)
+    send(app, link1)
+    assert "could not download" in bot.last.text
+    out = printed(capsys)
+    assert "NoFormat" in out and "ffmpeg is missing or does not run" in out
+
+
+def test_a_film_without_a_format_does_not_hold_back_the_others(tmp_path, monkeypatch):
+    info = video_info(stream("v480", 480, megabyte))
+    monkeypatch.setattr(downloader, "look_up", lambda _tool, _url: {'_type': "playlist", 'entries': [info, info]})
+
+    def download_one(_entry, folder, *_):
+        if folder.endswith("0"):
+            raise downloader.NoFormat
+        return make_file(folder, "film.mp4")
+
+    monkeypatch.setattr(downloader, "download_one", download_one)
+    assert [kind for _, kind in downloader.download(link1, str(tmp_path), 100)] == ["video"]
+
+
 def test_a_film_too_big_after_all_is_tried_again_one_size_down(tmp_path, monkeypatch, with_ffmpeg):
     info = video_info(stream("a", is_sound=True), stream("v720", 720), stream("v480", 480))
     monkeypatch.setattr(downloader, "look_up", lambda _tool, _url: info)
@@ -366,6 +397,7 @@ def test_a_film_too_big_after_all_is_tried_again_one_size_down(tmp_path, monkeyp
     def fetch(fetch_options, _info):
         tried.append(fetch_options['format'])
         make_file(os.path.dirname(fetch_options['outtmpl']), "film.mp4", 200 if len(tried) == 1 else 50)
+        return True
 
     monkeypatch.setattr(downloader, "fetch", fetch)
     found = downloader.download(link1, str(tmp_path), 100)
@@ -383,6 +415,7 @@ def test_sound_gets_its_tags_and_a_bitrate_that_fits(tmp_path, monkeypatch):
         seen['tags'] = (fetched['artist'], fetched['track'])
         seen['bitrate'] = fetch_options['postprocessors'][0]['preferredquality']
         make_file(os.path.dirname(fetch_options['outtmpl']), "Rick Astley - Never Gonna Give You Up.mp3")
+        return True
 
     monkeypatch.setattr(downloader, "fetch", fetch)
     found = downloader.download(link1, str(tmp_path), 50 * megabyte, "audio")
@@ -478,8 +511,8 @@ class Page:
     def __init__(self, body: bytes):
         self.body = body
 
-    def read(self) -> bytes:
-        return self.body
+    def read(self, size: int) -> bytes:
+        return self.body[:size]
 
 
 class Web:
@@ -624,3 +657,143 @@ def test_a_post_of_pictures_only_is_sent_without_asking(app, bot, monkeypatch):
     ([("a", "photo"), ("b", "photo"), ("c", "video")], "2 photos, a video")])
 def test_the_log_counts_what_was_sent(pieces: list[tuple[str, str]], expected: str):
     assert downloader.summary(pieces) == expected
+
+
+def test_everything_is_asked_for_through_the_proxy_of_the_bot(tmp_path):
+    assert downloader.build_options(str(tmp_path), 1)['proxy'] == proxy_address()
+
+
+def test_a_local_address_is_never_reached(tmp_path):
+    with socket.create_server(("127.0.0.1", 0)) as camera:
+        camera.settimeout(0.2)
+        with pytest.raises(DownloadError, match="403"):
+            downloader.download("http://127.0.0.1:" + str(camera.getsockname()[1]) + "/clip.mp4", str(tmp_path), 1000)
+        with pytest.raises(TimeoutError):
+            camera.accept()
+
+
+class Endless(StreamRequestHandler):
+    def handle(self) -> None:
+        while self.rfile.readline().strip():
+            pass
+        self.wfile.write(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\n\r\n")
+        with suppress(OSError):
+            while True:
+                self.wfile.write(b"x" * 10000)
+                time.sleep(0.001)
+
+
+@pytest.fixture
+def endless(monkeypatch) -> Iterator[str]:
+    monkeypatch.setattr("core.web.is_public", lambda _address: True)
+    with ThreadingTCPServer(("127.0.0.1", 0), Endless) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield "http://127.0.0.1:" + str(server.server_address[1]) + "/clip.mp4"
+        server.shutdown()
+
+
+def test_a_file_without_an_end_is_dropped_at_the_limit(endless, tmp_path):
+    assert downloader.download(endless, str(tmp_path), 200000) == []
+
+
+def test_a_download_does_not_last_forever(endless, tmp_path, monkeypatch):
+    monkeypatch.setattr(downloader, "longest_download", -1)
+    with pytest.raises(DownloadError, match="too long"):
+        downloader.download(endless, str(tmp_path), 10 ** 9)
+
+
+def playlist(name: str, parts: int) -> bytes:
+    return ("#EXTM3U\n#EXT-X-TARGETDURATION:2\n" + "".join(
+        "#EXTINF:2.0,\n" + name + str(number) + ".ts\n" for number in range(parts)) + "#EXT-X-ENDLIST\n").encode()
+
+
+shape = b'#EXT-X-STREAM-INF:BANDWIDTH=100000,RESOLUTION=256x144,CODECS="avc1.4d400c,mp4a.40.2"'
+films = {"/film.m3u8": b'#EXTM3U\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="a",NAME="en",DEFAULT=YES,URI="sound.m3u8"\n' +
+                       shape + b',AUDIO="a"\npicture.m3u8\n',
+         "/whole.m3u8": b"#EXTM3U\n" + shape + b"\npicture.m3u8\n",
+         "/picture.m3u8": playlist("picture", 5), "/sound.m3u8": playlist("sound", 30)}
+
+
+class Films(StreamRequestHandler):
+    def handle(self) -> None:
+        path = self.rfile.readline().decode().split()[1]
+        while self.rfile.readline().strip():
+            pass
+        body = films.get(path, b"x" * 10000)
+        kind = "application/vnd.apple.mpegurl" if "m3u8" in path else "video/mp2t"
+        status = "404 Not Found" if "missing" in path else "200 OK"
+        self.wfile.write(("HTTP/1.1 " + status + "\r\nConnection: close\r\nContent-Type: " + kind +
+                          "\r\nContent-Length: " + str(len(body)) + "\r\n\r\n").encode() + body)
+
+
+@pytest.fixture
+def cinema(monkeypatch) -> Iterator[str]:
+    build = downloader.build_options
+    monkeypatch.setattr("core.web.is_public", lambda _address: True)
+    monkeypatch.setattr(downloader, "has_ffmpeg", lambda: True)
+    monkeypatch.setattr(downloader, "build_options", lambda *arguments, **wanted: {
+        **build(*arguments, **wanted), 'fixup': "never", 'allow_unplayable_formats': True})
+    with ThreadingTCPServer(("127.0.0.1", 0), Films) as server:
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        yield "http://127.0.0.1:" + str(server.server_address[1])
+        server.shutdown()
+
+
+def test_a_film_whose_sound_is_too_big_is_not_sent_silent(cinema, tmp_path):
+    assert downloader.download(cinema + "/film.m3u8", str(tmp_path), 100000) == []
+
+
+def test_a_film_within_the_limit_is_taken(cinema, tmp_path):
+    found = downloader.download(cinema + "/whole.m3u8", str(tmp_path), 100000)
+    assert [os.path.getsize(path) for path, _ in found] == [50000]
+
+
+def test_the_source_of_a_sound_may_be_bigger_than_the_sound(tmp_path):
+    for kind, limit in (("audio", downloader.sound_source_limit), ("video", 100)):
+        found = options(tmp_path, kind)
+        assert found['max_filesize'] == limit
+        assert found['external_downloader_args'] == {'ffmpeg_o': ["-fs", str(limit)]}
+        found['progress_hooks'][0]({'downloaded_bytes': limit})
+        with pytest.raises(downloader.TooBig):
+            found['progress_hooks'][0]({'downloaded_bytes': limit + 1})
+
+
+def test_the_name_of_a_file_stays_out_of_the_log(cinema, app, capsys):
+    send(app, cinema + "/missing%20papers:%20Ann.mp4")
+    out = printed(capsys)
+    assert "papers" not in out and "Ann" not in out and "[generic] " in out and "404" in out
+
+
+@pytest.mark.parametrize("live", [{'is_live': True}, {'live_status': "is_live"}])
+def test_a_live_stream_is_refused(tmp_path, live):
+    with pytest.raises(DownloadError, match="live stream"):
+        downloader.download_one(live, str(tmp_path), 1000, "video", "")
+
+
+def test_the_log_does_not_tell_what_was_downloaded(app, monkeypatch, capsys):
+    def fail(_url, _path, _limit, _kind):
+        raise DownloadError("ERROR: [youtube] dQw4w9WgXcQ: Video unavailable")
+
+    monkeypatch.setattr(downloader, "download", fail)
+    send(app, link1)
+    out = printed(capsys)
+    assert "dQw4w9WgXcQ" not in out and "[youtube] Video unavailable" in out
+
+
+def test_only_two_downloads_run_at_once(app, monkeypatch):
+    running, most = [], []
+
+    def download(_url, _path, _limit, _kind):
+        running.append(1)
+        most.append(len(running))
+        time.sleep(0.05)
+        running.pop()
+        return []
+
+    monkeypatch.setattr(downloader, "download", download)
+    for number in range(5):
+        app.router.handle_message(make_message(link1 + str(number)))
+    app.router.wait_for_tasks()
+    assert len(most) == 5 and max(most) == 2

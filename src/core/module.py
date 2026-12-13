@@ -161,6 +161,10 @@ class Module:
             raise ValueError("Module name must be lowercase letters, digits and underscores: " + self.name)
 
     @property
+    def role(self) -> Role:
+        return min((command.role for command in self.commands), default=Role.GUEST)
+
+    @property
     def table_prefix(self) -> str:
         return "module_" + self.name + "_"
 

@@ -4,18 +4,21 @@ import signal
 from core.api import AdvancedCtx, Button, Module, Role, View, bold, escape, labelled, italic
 from core import paths
 from core.loader import discover
+from core.log import log_files
 
 module = Module(name="admin", place=60, notifications="notifications_label",
                 icons={'name': "🛠️", 'title': "🛠️", 'notifications_label': "📢", 'previous': "⬅️", 'next': "➡️",
                        'users': "🙋", 'users_list': "📋", 'users_search': "🔍", 'users_forward': "↪️", 'user_role': "🎖️",
                        'user_wipe': "🗑️", 'statistics': "📊", 'announcement': "📢", 'alerts': "🔔", 'modules': "🧩",
-                       'bot': "🤖", 'bot_log': "📃", 'bot_restart': "🔄", 'user_access': "🔑", 'default_access': "🚪"},
+                       'bot': "🤖", 'bot_log': "📃", 'bot_backup': "💾",
+                       'bot_restart': "🔄", 'user_access': "🔑", 'default_access': "🚪"},
                 endings={'users_search_missing': "😞", 'users_forward_text': "😁", 'users_forward_missing': "😐",
                          'role_done': "✅", 'wipe_done': "✅", 'announcement_done': "✅", 'alerts_done': "✅",
-                         'modules_done': "✅"})
+                         'modules_done': "✅", 'bot_backup_done': "✅", 'bot_backup_failed': "💔"})
 
 page_size = 8
 log_lines = 30
+date_format = "%Y-%m-%d %H:%M"
 alerts_key = "alerts"
 manageable_roles = [Role.BANNED, Role.GUEST, Role.ADMIN]
 allowed_mark = "✅"
@@ -276,8 +279,7 @@ def wipe(ctx: AdvancedCtx) -> View:
 @module.callback("wipe_confirmed", role=Role.ADMIN)
 def confirm_wipe(ctx: AdvancedCtx) -> View:
     user_id = wanted_id(ctx)
-    ctx.users.delete(user_id)
-    ctx.log("Data of " + str(user_id) + " deleted")
+    ctx.forget(user_id)
     ctx.close_screen()
     return View(text=ctx.t("wipe_done"))
 
@@ -327,7 +329,7 @@ def send_announcement(ctx: AdvancedCtx) -> View:
             continue
         if ctx.notify(row['id'], View(ctx.text, parse_mode=None)):
             reached += 1
-    ctx.log("Announcement sent to " + str(reached) + " users", ctx.text)
+    ctx.log("Announcement sent to " + str(reached) + " users")
     ctx.close_screen()
     return View(text=ctx.t("announcement_done", reached=italic(reached)))
 
@@ -397,6 +399,7 @@ def bot_menu(ctx: AdvancedCtx) -> View:
     return View(text=labelled(ctx.t("labels.version"), ctx.version) + "\n"
                 + labelled(ctx.t("labels.uptime"), uptime_text(ctx)),
                 buttons=[Button(ctx.t("bot_log"), "log"),
+                         Button(ctx.t("bot_backup"), "backup"),
                          Button(ctx.t("bot_restart"), "restart")])
 
 
@@ -408,7 +411,7 @@ def open_log(ctx: AdvancedCtx) -> View:
 @module.view("log", parent="bot", title="bot_log")
 def log(ctx: AdvancedCtx) -> View:
     tail = read_log()
-    return View(text="```\n" + tail + "\n```" if tail else ctx.t("bot_log_none"))
+    return View(text="<pre>" + escape(tail) + "</pre>" if tail else ctx.t("bot_log_none"))
 
 
 def stop_process() -> None:
@@ -416,13 +419,39 @@ def stop_process() -> None:
 
 
 def read_log() -> str:
-    if not os.path.isdir(paths.log_dir):
-        return ""
-    files = sorted(name for name in os.listdir(paths.log_dir) if name.endswith(".log"))
-    if not files:
-        return ""
-    with open(os.path.join(paths.log_dir, files[-1]), encoding='utf8', errors='replace') as f:
-        return "".join(f.readlines()[-log_lines:]).strip()
+    lines: list[str] = []
+    for path in reversed(log_files()):
+        with open(path, encoding='utf8', errors='replace') as f:
+            lines = f.readlines()[-(log_lines - len(lines)):] + lines
+        if len(lines) >= log_lines:
+            break
+    return "".join(lines).strip()
+
+
+@module.callback("backup", role=Role.ADMIN)
+def open_backup(ctx: AdvancedCtx) -> View:
+    return backup(ctx)
+
+
+@module.view("backup", parent="bot", title="bot_backup")
+def backup(ctx: AdvancedCtx) -> View:
+    last = ctx.backups.last()
+    text = labelled(ctx.t("labels.last_backup"), last.strftime(date_format)) if last else ctx.t("bot_backup_none")
+    return View(text=text + "\n" + labelled(ctx.t("labels.backups"), len(ctx.backups.names())) + "\n\n"
+                + ctx.t("bot_backup_text"),
+                buttons=[Button(ctx.t("bot_backup_make"), "backup_make")])
+
+
+@module.callback("backup_make", role=Role.ADMIN, is_background=True)
+def make_backup(ctx: AdvancedCtx) -> View:
+    ctx.close_screen()
+    try:
+        ctx.backups.make()
+    except Exception as error:
+        ctx.error("Could not make a backup - " + type(error).__name__, str(error))
+        return View(text=ctx.t("bot_backup_failed"))
+    ctx.log("Backup asked for")
+    return View(text=ctx.t("bot_backup_done"))
 
 
 @module.callback("restart", role=Role.ADMIN)
