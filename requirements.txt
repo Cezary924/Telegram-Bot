@@ -3,7 +3,7 @@ requests==2.34.2
 PyYAML==6.0.5
 beautifulsoup4==4.15.0
 pycryptodomex==3.24.2
-yt-dlp[curl-cffi]==2026.12.6
+yt-dlp[curl-cffi]==2026.12.12
 matplotlib==3.11.2
 dxpdf==0.8.1
 lxml==6.2.1
