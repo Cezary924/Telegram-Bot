@@ -41,6 +41,8 @@ jobs:
         run: pycodestyle src
 
       - name: Run the tests
+        env:
+          COVERAGE_CORE: sysmon
         run: pytest --cov=src --cov-report=term-missing --junitxml=tests.xml
 
       - name: Write down how the tests went
