@@ -1,4 +1,4 @@
 dxpdf==0.8.1
 lxml==6.2.1
 pillow==13.0.0
-pypdfium2==5.15.2
+pypdfium2==5.16.0
