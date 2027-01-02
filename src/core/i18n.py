@@ -10,6 +10,7 @@ core_locales_dir: str = os.path.join(paths.core_dir, "locales")
 default_language = "en"
 namespace_separator = ":"
 language_label_key = "language_label"
+yaml_loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 
 core_icons = {'access.request_button': "🙋", 'access.grant_button': "✅", 'access.refuse_button': "❌",
               'return_button': "🔙", 'home_button': "🏠", 'close_button': "✖️", 'notifications_label': "🤖",
@@ -49,7 +50,7 @@ def full_key(namespace: str, key: str) -> str:
 
 def load_locale_file(path: str) -> dict[str, str]:
     with open(path, encoding='utf8') as f:
-        data = yaml.load(f, Loader=yaml.SafeLoader)
+        data = yaml.load(f, Loader=yaml_loader)
     return flatten(data) if data else {}
 
 
