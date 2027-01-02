@@ -1,4 +1,4 @@
-pyTelegramBotAPI==4.38.0
+pyTelegramBotAPI==4.38.1
 requests==2.34.2
 PyYAML==6.0.5
 beautifulsoup4==4.15.0
